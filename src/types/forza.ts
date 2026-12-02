@@ -30,10 +30,26 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Outro',
 ];
 
+export type CurtainShape = 'reta' | 'L' | 'U';
+
+export interface CurtainSegment {
+  label: string;
+  widthMeters: number;
+  glassCount: number;
+}
+
+export interface WarrantyEntry {
+  id: string;
+  title: string;
+  duration: number;
+  unit: 'Meses' | 'Anos';
+  description?: string;
+}
+
 export interface InfinitePayRates {
   debit: number;
   credit1x: number;
-  installments: Record<number, number>; // 2..12 -> fee %
+  installments: Record<number, number>;
 }
 
 export interface ForzaSettings {
@@ -138,11 +154,14 @@ export interface QuoteItem {
   widthMeters: number;
   heightMeters: number;
   quantity: number;
+  curtainShape?: CurtainShape;
+  curtainSegments?: CurtainSegment[];
+  glassAreaM2?: number;
   allow3m: boolean;
   cost3m: number;
   allow6m: boolean;
   cost6m: number;
-  extraMaterialCost: number; // optional manual accessory/kit override
+  extraMaterialCost: number;
   isRawUnpainted?: boolean;
   isPremium?: boolean;
   reusedLeftoverId: string | null;
@@ -152,7 +171,7 @@ export interface QuoteItem {
 }
 
 export interface InstallmentOption {
-  installments: number; // 1..12
+  installments: number;
   feePercent: number;
   totalPrice: number;
   installmentValue: number;
@@ -171,6 +190,7 @@ export interface QuoteInternalCosts {
   outsourcedPaintingCost?: number;
   totalInternalCost: number;
   profitMarginPercent: number;
+  warranties?: WarrantyEntry[];
 }
 
 export interface QuotePricing {
@@ -196,6 +216,7 @@ export interface Quote {
   items: QuoteItem[];
   internalCosts: QuoteInternalCosts;
   pricing: QuotePricing;
+  warranties?: WarrantyEntry[];
   stockCommitted: boolean;
   approvedAt: string | null;
   createdAt: string;
