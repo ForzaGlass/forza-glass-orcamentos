@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS public.quotes (
   valid_until TEXT DEFAULT '',
   notes TEXT DEFAULT '',
   items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  warranties JSONB NOT NULL DEFAULT '[]'::jsonb,
   internal_costs JSONB NOT NULL DEFAULT '{}'::jsonb,
   pricing JSONB NOT NULL DEFAULT '{}'::jsonb,
   stock_committed BOOLEAN NOT NULL DEFAULT FALSE,
@@ -111,6 +112,9 @@ CREATE TABLE IF NOT EXISTS public.quotes (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.quotes
+  ADD COLUMN IF NOT EXISTS warranties JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- Índices úteis para link público e funil
 CREATE INDEX IF NOT EXISTS idx_quotes_public_token ON public.quotes(public_token);

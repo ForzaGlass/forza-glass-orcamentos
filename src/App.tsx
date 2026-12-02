@@ -360,7 +360,7 @@ export default function App() {
       <aside
         className={`${
           mobileMenuOpen ? 'fixed inset-0 top-16 z-30 flex' : 'hidden'
-        } lg:flex lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen bg-[#111827] text-white flex-col justify-between border-r border-slate-800`}
+        } lg:flex lg:w-[272px] lg:shrink-0 lg:sticky lg:top-0 lg:h-screen bg-[#111827] text-white flex-col justify-between border-r border-slate-800`}
       >
         <div className="p-5 space-y-6">
           <div className="hidden lg:block pb-4 border-b border-slate-800">

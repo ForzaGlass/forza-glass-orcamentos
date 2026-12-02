@@ -30,26 +30,10 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Outro',
 ];
 
-export type CurtainShape = 'reta' | 'L' | 'U';
-
-export interface CurtainSegment {
-  label: string;
-  widthMeters: number;
-  glassCount: number;
-}
-
-export interface WarrantyEntry {
-  id: string;
-  title: string;
-  duration: number;
-  unit: 'Meses' | 'Anos';
-  description?: string;
-}
-
 export interface InfinitePayRates {
   debit: number;
   credit1x: number;
-  installments: Record<number, number>;
+  installments: Record<number, number>; // 2..12 -> fee %
 }
 
 export interface ForzaSettings {
@@ -130,6 +114,31 @@ export interface BarCutPlan {
   summaryText: string;
 }
 
+export type GlassCurtainLayout = 'straight' | 'l_shape' | 'u_shape';
+export type GlassCurtainLateralSide = 'left' | 'right';
+export type GlassCurtainStackingPoint = 'left' | 'right' | 'both';
+
+export type CurtainShape = 'reta' | 'L' | 'U';
+
+export interface CurtainSegment {
+  label: string;
+  widthMeters: number;
+  glassCount: number;
+}
+
+export interface GlassCurtainConfig {
+  layout: GlassCurtainLayout;
+  lateralSide: GlassCurtainLateralSide;
+  stackingPoint: GlassCurtainStackingPoint;
+  frontWidthMeters: number;
+  frontSheetCount: number;
+  leftWidthMeters: number;
+  leftSheetCount: number;
+  rightWidthMeters: number;
+  rightSheetCount: number;
+  heightMeters: number;
+}
+
 export interface QuoteItem {
   id: string;
   isCustom: boolean;
@@ -146,38 +155,65 @@ export interface QuoteItem {
   colorName: string;
   glassTypeId: string | null;
   glassTypeName: string;
+  glassThicknessMm?: number | null;
   glassPricePerM2: number;
+  floorLevel?: number | null;
   glassBrandId?: string | null;
   glassBrandName?: string;
   glassBrandLogoUrl?: string;
   glassBrandCertificationSeal?: string;
   widthMeters: number;
   heightMeters: number;
-  quantity: number;
+  sheetCount?: number;
+  billedSheetWidthMeters?: number;
+  billedSheetHeightMeters?: number;
+  billedAreaM2?: number;
+  glassAreaM2?: number;
   curtainShape?: CurtainShape;
   curtainSegments?: CurtainSegment[];
-  glassAreaM2?: number;
+  glassCurtainConfig?: GlassCurtainConfig | null;
+  quantity: number;
   allow3m: boolean;
   cost3m: number;
   allow6m: boolean;
   cost6m: number;
-  extraMaterialCost: number;
+  extraMaterialCost: number; // optional manual accessory/kit override
+  manualTotalCost?: number | null;
   isRawUnpainted?: boolean;
   isPremium?: boolean;
   reusedLeftoverId: string | null;
   cutPlan: BarCutPlan;
   glassCost: number;
+  kitCost?: number;
   totalItemCost: number;
 }
 
 export interface InstallmentOption {
-  installments: number;
+  installments: number; // 1..12
   feePercent: number;
   totalPrice: number;
   installmentValue: number;
 }
 
+export type ProfitSimulatorMode = 'percent' | 'fixed';
+
+export type WarrantyUnit = 'Meses' | 'Anos';
+
+export interface WarrantyEntry {
+  id: string;
+  title: string;
+  duration: number;
+  unit: WarrantyUnit;
+  description?: string;
+}
+
+export type ProjectWarrantyItem = WarrantyEntry;
+
 export interface QuoteInternalCosts {
+  glassTotalCost?: number;
+  kitTotalCost?: number;
+  totalBilledAreaM2?: number;
+  laborInstallationCost?: number;
   materialsCost: number;
   insumosPercent: number;
   insumosCost: number;
@@ -189,7 +225,9 @@ export interface QuoteInternalCosts {
   artCost: number;
   outsourcedPaintingCost?: number;
   totalInternalCost: number;
+  profitMode?: ProfitSimulatorMode;
   profitMarginPercent: number;
+  profitFixedValue?: number;
   warranties?: WarrantyEntry[];
 }
 
@@ -214,9 +252,9 @@ export interface Quote {
   validUntil: string;
   notes: string;
   items: QuoteItem[];
+  warranties?: ProjectWarrantyItem[];
   internalCosts: QuoteInternalCosts;
   pricing: QuotePricing;
-  warranties?: WarrantyEntry[];
   stockCommitted: boolean;
   approvedAt: string | null;
   createdAt: string;

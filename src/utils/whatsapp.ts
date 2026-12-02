@@ -1,8 +1,11 @@
 import type { ForzaSettings, Quote } from '../types/forza';
 import {
+  evaluateCurtainGlassRecommendation,
   formatCurrencyBRL,
+  formatFloorLevelLabel,
   formatMeters,
   normalizeWhatsAppBrazil,
+  resolveGlassCurtainSummary,
 } from './calculations';
 
 export function buildClientProposalUrl(publicToken: string): string {
@@ -55,16 +58,47 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
   ];
 
   quote.items.forEach((item, idx) => {
+    const sheetLabel = item.sheetCount && item.sheetCount > 1 ? ` · ${item.sheetCount} folhas` : '';
+    const m2Label = item.billedAreaM2 ? ` (${item.billedAreaM2.toFixed(2).replace('.', ',')} m² cobrados)` : '';
     lines.push(
       `${idx + 1}. *${item.productName}* (${item.quantity}x) — ${formatMeters(
         item.widthMeters
-      )} x ${formatMeters(item.heightMeters)}`
+      )} x ${formatMeters(item.heightMeters)}${sheetLabel}`
     );
+    if (item.glassCurtainConfig) {
+      const curtainSides = resolveGlassCurtainSummary(item.glassCurtainConfig)
+        .sides.map((s) => `${s.label}: ${formatMeters(s.widthMeters)} (${s.sheetCount} fls)`)
+        .join(' + ');
+      lines.push(`   Lados: ${curtainSides}`);
+    }
+    const floorLine =
+      item.category === 'Cortina de Vidro' &&
+      item.floorLevel !== null &&
+      item.floorLevel !== undefined
+        ? ` · Andar: ${formatFloorLevelLabel(item.floorLevel)}`
+        : '';
     lines.push(
       `   Marca/Cor: ${item.brandName || 'Personalizado'} · ${item.colorName} · Vidro: ${
         item.glassTypeName || 'Não informado'
-      }`
+      }${m2Label}${floorLine}`
     );
+    if (item.category === 'Cortina de Vidro') {
+      const rec = evaluateCurtainGlassRecommendation({
+        category: item.category,
+        floorLevel: item.floorLevel,
+        widthMeters: item.widthMeters,
+        heightMeters: item.heightMeters,
+        sheetCount: item.sheetCount,
+        glassCurtainConfig: item.glassCurtainConfig,
+        glassThicknessMm: item.glassThicknessMm,
+        glassTypeName: item.glassTypeName,
+      });
+      if (rec.status === 'warning') {
+        lines.push(
+          `   ⚠ Alerta Técnico (${rec.normReference}): recomendado ${rec.recommendedSpecLabel}`
+        );
+      }
+    }
     lines.push(`   Corte: ${item.cutPlan.summaryText}`);
     if (item.cutPlan.reusedLeftoverId) {
       lines.push(
@@ -76,8 +110,8 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
     lines.push(
       `   Custo Vidro: ${formatCurrencyBRL(
         item.glassCost
-      )} | Custo Barras/Kit: ${formatCurrencyBRL(
-        item.cutPlan.newBarsCost * Math.max(1, item.quantity)
+      )} | Custo Kit/Barras: ${formatCurrencyBRL(
+        item.kitCost ?? item.cutPlan.newBarsCost * Math.max(1, item.quantity)
       )}`
     );
   });
@@ -85,27 +119,46 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
   const c = quote.internalCosts;
   lines.push('');
   lines.push(`*CUSTOS INTERNOS E LUCRO:*`);
-  lines.push(`• Materiais: ${formatCurrencyBRL(c.materialsCost)}`);
-  lines.push(`• Insumos (${c.insumosPercent}%): ${formatCurrencyBRL(c.insumosCost)}`);
-  lines.push(`• Combustível: ${formatCurrencyBRL(c.fuelCost)}`);
-  lines.push(
-    `• Ajudante (${c.helperDailyCount} diária(s)): ${formatCurrencyBRL(
-      c.helperTotalCost
-    )}`
-  );
-  lines.push(
-    `• ART na obra: ${
-      c.includeArt ? `Sim (${formatCurrencyBRL(c.artCost)})` : 'Não incluída'
-    }`
-  );
+  if (c.glassTotalCost !== undefined) {
+    lines.push(`• Custo do Vidro: ${formatCurrencyBRL(c.glassTotalCost)}`);
+  }
+  if (c.kitTotalCost !== undefined) {
+    lines.push(`• Custo do Kit (3m/6m): ${formatCurrencyBRL(c.kitTotalCost)}`);
+  }
+  if ((c.laborInstallationCost ?? 0) > 0) {
+    lines.push(
+      `• Mão de Obra / Instalação / Insumos: ${formatCurrencyBRL(
+        c.laborInstallationCost ?? 0
+      )}`
+    );
+  }
+  if (c.glassTotalCost === undefined && c.kitTotalCost === undefined) {
+    lines.push(`• Materiais: ${formatCurrencyBRL(c.materialsCost)}`);
+  }
+  if (c.insumosCost > 0) {
+    lines.push(`• Insumos (${c.insumosPercent}%): ${formatCurrencyBRL(c.insumosCost)}`);
+  }
+  if (c.fuelCost > 0) {
+    lines.push(`• Combustível: ${formatCurrencyBRL(c.fuelCost)}`);
+  }
+  if (c.helperTotalCost > 0) {
+    lines.push(
+      `• Ajudante (${c.helperDailyCount} diária(s)): ${formatCurrencyBRL(
+        c.helperTotalCost
+      )}`
+    );
+  }
+  if (c.includeArt) {
+    lines.push(`• ART na obra: Sim (${formatCurrencyBRL(c.artCost)})`);
+  }
   if ((c.outsourcedPaintingCost ?? 0) > 0) {
     lines.push(
       `• Pintura Terceirizada: ${formatCurrencyBRL(c.outsourcedPaintingCost ?? 0)}`
     );
   }
-  lines.push(`• *Custo Total Interno:* ${formatCurrencyBRL(c.totalInternalCost)}`);
+  lines.push(`• *Custo Total da Obra:* ${formatCurrencyBRL(c.totalInternalCost)}`);
   lines.push(
-    `• *Valor Pix Cliente:* ${formatCurrencyBRL(quote.pricing.cashPricePix)}`
+    `• *Preço Final (Pix Cliente):* ${formatCurrencyBRL(quote.pricing.cashPricePix)}`
   );
   lines.push(
     `• *Lucro Líquido Real:* ${formatCurrencyBRL(

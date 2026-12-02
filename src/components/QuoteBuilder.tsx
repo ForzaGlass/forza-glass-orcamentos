@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
+  Pencil,
+  X,
   Scissors,
   Sparkles,
   Calculator,
@@ -12,37 +14,58 @@ import {
   Check,
   Copy,
   Send,
+  RotateCcw,
   Paintbrush,
+  Award,
   ShieldCheck,
+  ChevronDown,
   Layers,
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
   QUOTE_STATUSES,
   type CatalogProduct,
-  type CurtainSegment,
-  type CurtainShape,
   type FinishColor,
   type ForzaSettings,
+  type GlassCurtainConfig,
+  type GlassCurtainLateralSide,
+  type GlassCurtainLayout,
+  type GlassCurtainStackingPoint,
   type GlassType,
   type LeftoverStockItem,
   type PartnerBrand,
   type ProductCategory,
+  type ProfitSimulatorMode,
+  type ProjectWarrantyItem,
   type Quote,
   type QuoteItem,
   type QuoteStatus,
-  type WarrantyEntry,
+  type WarrantyUnit,
 } from '../types/forza';
 import {
+  buildCurtainSegmentsFromConfig,
+  buildGlassCurtainConfigFromItem,
   calculateBarCutPlan,
   calculateItemFinancials,
   calculateQuoteFinancials,
   calculateReverseDiscount,
+  calculateTemperedGlassMetrics,
+  evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
+  formatAreaM2,
   formatCurrencyBRL,
+  formatEstimatedSheetDimensions,
+  formatFloorLevelLabel,
+  formatKitVarasLabel,
   formatMeters,
+  formatWarrantyDuration,
   isPremiumPartnerBrand,
+  mapCurtainLayoutToShape,
+  parseDecimalInput,
+  resolveGlassCurtainSummary,
+  roundCurrency,
 } from '../utils/calculations';
+import { createDefaultWarranties } from '../data/seedData';
 import {
   buildClientProposalUrl,
   buildClientWhatsAppUrl,
@@ -50,7 +73,9 @@ import {
   buildInternalSummaryWhatsAppUrl,
 } from '../utils/whatsapp';
 import { SearchableSelect } from './SearchableSelect';
+import { BrandMark } from './BrandVisuals';
 import { Cortina3DPreview } from './Cortina3DPreview';
+import { CurtainGlassAlertBadge } from './CurtainGlassAlertBadge';
 
 interface QuoteBuilderProps {
   initialQuote: Quote | null;
@@ -79,40 +104,6 @@ function defaultVisitDatetime(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T10:00`;
 }
 
-function roundUp5cm(val: number): number {
-  if (val <= 0) return 0;
-  return Math.ceil(val * 20 - 1e-9) / 20;
-}
-
-function parseNum(str: string): number {
-  const n = Number(String(str).replace(',', '.').trim());
-  return Number.isFinite(n) ? Math.max(0, n) : 0;
-}
-
-const DEFAULT_WARRANTIES: WarrantyEntry[] = [
-  {
-    id: 'w-pintura',
-    title: 'Pintura / Anodização',
-    duration: 12,
-    unit: 'Anos',
-    description: 'Garantia de fábrica contra descascamento, bolhas e corrosão.',
-  },
-  {
-    id: 'w-instalacao',
-    title: 'Instalação e Vedação',
-    duration: 1,
-    unit: 'Anos',
-    description: 'Cobertura técnica contra infiltração, regulagem e alinhamento.',
-  },
-  {
-    id: 'w-acessorios',
-    title: 'Acessórios / Roldanas',
-    duration: 2,
-    unit: 'Anos',
-    description: 'Garantia contra defeitos de fabricação nas ferragens e guias.',
-  },
-];
-
 export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   initialQuote,
   settings,
@@ -131,7 +122,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [publicToken] = useState(
     initialQuote?.publicToken ?? `fg-${Math.random().toString(36).slice(2, 10)}`
   );
-  const [quoteNumber] = useState(
+  const [quoteNumber, setQuoteNumber] = useState(
     initialQuote?.quoteNumber ??
       `FG-${new Date().getFullYear()}-${String(Math.floor(100 + Math.random() * 900))}`
   );
@@ -141,7 +132,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [clientName, setClientName] = useState(initialQuote?.clientName ?? '');
   const [clientPhone, setClientPhone] = useState(initialQuote?.clientPhone ?? '');
   const [clientAddress, setClientAddress] = useState(initialQuote?.clientAddress ?? '');
-  const [visitDatetime] = useState(
+  const [visitDatetime, setVisitDatetime] = useState(
     initialQuote?.visitDatetime ?? defaultVisitDatetime()
   );
   const [validityDays, setValidityDays] = useState(
@@ -152,13 +143,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   );
   const [notes, setNotes] = useState(initialQuote?.notes ?? '');
 
+  // Items
   const [items, setItems] = useState<QuoteItem[]>(initialQuote?.items ?? []);
-  const [warranties, setWarranties] = useState<WarrantyEntry[]>(
-    initialQuote?.warranties ??
-      initialQuote?.internalCosts?.warranties ??
-      DEFAULT_WARRANTIES
-  );
 
+  // Add item form state (Catalog or Custom)
   const [itemMode, setItemMode] = useState<'catalog' | 'custom'>('catalog');
   const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '');
   const [customName, setCustomName] = useState('');
@@ -180,49 +168,92 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     return firstProd.isPremium ?? isPremiumPartnerBrand(firstBrand?.name);
   });
 
+  const itemEditorRef = useRef<HTMLElement | null>(null);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingReusedLeftoverId, setEditingReusedLeftoverId] = useState<string | null>(null);
+
   const [selectedColor, setSelectedColor] = useState(
     finishColors[0]?.name ?? 'Preto Fosco'
   );
   const [selectedGlassId, setSelectedGlassId] = useState(glassTypes[0]?.id ?? '');
   const [customGlassPrice, setCustomGlassPrice] = useState('');
-
-  const [curtainShape, setCurtainShape] = useState<CurtainShape>('reta');
-  const [frontWidthInput, setFrontWidthInput] = useState('3,00');
-  const [frontLeavesInput, setFrontLeavesInput] = useState('5');
-  const [leftWidthInput, setLeftWidthInput] = useState('1,50');
-  const [leftLeavesInput, setLeftLeavesInput] = useState('3');
-  const [rightWidthInput, setRightWidthInput] = useState('1,50');
-  const [rightLeavesInput, setRightLeavesInput] = useState('3');
-  const [heightInput, setHeightInput] = useState('2,20');
+  const [manualItemTotalInput, setManualItemTotalInput] = useState('');
+  const [widthInput, setWidthInput] = useState('3.20');
+  const [heightInput, setHeightInput] = useState('2.20');
+  const [sheetCountInput, setSheetCountInput] = useState('1');
   const [qtyInput, setQtyInput] = useState('1');
 
-  const [insumosPercent, setInsumosPercent] = useState(
-    initialQuote?.internalCosts.insumosPercent ?? settings.insumosPercent
+  // Glass Curtain 3D multi-side configurator state
+  const [curtainLayout, setCurtainLayout] = useState<GlassCurtainLayout>('straight');
+  const [curtainLateralSide, setCurtainLateralSide] =
+    useState<GlassCurtainLateralSide>('left');
+  const [curtainStackingPoint, setCurtainStackingPoint] =
+    useState<GlassCurtainStackingPoint>('left');
+  const [leftWidthInput, setLeftWidthInput] = useState('1.40');
+  const [leftSheetCountInput, setLeftSheetCountInput] = useState('2');
+  const [rightWidthInput, setRightWidthInput] = useState('1.40');
+  const [rightSheetCountInput, setRightSheetCountInput] = useState('2');
+  const [floorLevelInput, setFloorLevelInput] = useState<string>('');
+
+  // Project Warranties (editable in builder, visible on client proposal & PDF)
+  const [warranties, setWarranties] = useState<ProjectWarrantyItem[]>(() =>
+    initialQuote?.warranties !== undefined
+      ? initialQuote.warranties.map((w) => ({ ...w }))
+      : createDefaultWarranties()
   );
-  const [fuelCost, setFuelCost] = useState(
-    initialQuote?.internalCosts.fuelCost ?? settings.fuelCost
+
+  // Internal expenses & profit (all string inputs supporting comma and dot)
+  const [laborInstallationInput, setLaborInstallationInput] = useState<string>(() =>
+    initialQuote?.internalCosts.laborInstallationCost
+      ? String(initialQuote.internalCosts.laborInstallationCost)
+      : ''
   );
-  const [helperDailyCount, setHelperDailyCount] = useState(
-    initialQuote?.internalCosts.helperDailyCount ?? 1
+  const [insumosPercentInput, setInsumosPercentInput] = useState<string>(() =>
+    initialQuote ? String(initialQuote.internalCosts.insumosPercent ?? 0) : '0'
   );
-  const [helperDailyRate, setHelperDailyRate] = useState(
-    initialQuote?.internalCosts.helperDailyRate ?? settings.helperDailyRate
+  const [fuelCostInput, setFuelCostInput] = useState<string>(() =>
+    initialQuote ? String(initialQuote.internalCosts.fuelCost ?? 0) : '0'
+  );
+  const [helperDailyCountInput, setHelperDailyCountInput] = useState<string>(() =>
+    initialQuote ? String(initialQuote.internalCosts.helperDailyCount ?? 0) : '0'
+  );
+  const [helperDailyRateInput, setHelperDailyRateInput] = useState<string>(() =>
+    String(initialQuote?.internalCosts.helperDailyRate ?? settings.helperDailyRate)
   );
   const [includeArt, setIncludeArt] = useState(
     initialQuote?.internalCosts.includeArt ?? false
+  );
+  const [showExtraExpenses, setShowExtraExpenses] = useState(() =>
+    Boolean(
+      initialQuote &&
+        (initialQuote.internalCosts.insumosPercent > 0 ||
+          initialQuote.internalCosts.fuelCost > 0 ||
+          initialQuote.internalCosts.helperDailyCount > 0 ||
+          initialQuote.internalCosts.includeArt)
+    )
   );
   const [outsourcedPaintingInput, setOutsourcedPaintingInput] = useState(
     initialQuote?.internalCosts.outsourcedPaintingCost
       ? String(initialQuote.internalCosts.outsourcedPaintingCost)
       : ''
   );
-  const [profitMarginPercent, setProfitMarginPercent] = useState(
-    initialQuote?.internalCosts.profitMarginPercent ?? 30
+  const [profitMode, setProfitMode] = useState<ProfitSimulatorMode>(
+    initialQuote?.internalCosts.profitMode ?? 'percent'
+  );
+  const [profitPercentInput, setProfitPercentInput] = useState<string>(() =>
+    String(initialQuote?.internalCosts.profitMarginPercent ?? 30)
+  );
+  const [profitFixedInput, setProfitFixedInput] = useState<string>(() =>
+    initialQuote?.internalCosts.profitFixedValue !== undefined
+      ? String(initialQuote.internalCosts.profitFixedValue)
+      : ''
   );
 
+  // Reverse Discount Calculator
   const [reverseTargetPrice, setReverseTargetPrice] = useState('');
   const [reverseMethod, setReverseMethod] = useState<string>('pix');
 
+  // Feedback states
   const [formError, setFormError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
@@ -233,64 +264,2974 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     [items]
   );
 
+  // Live preview of the item being added (so user sees 3m/6m cut, 3D curtain & leftover match before adding!)
   const draftItemPreview = useMemo(() => {
-    const h = parseNum(heightInput);
-    const qty = Math.max(1, Math.round(parseNum(qtyInput) || 1));
+    const frontW = parseDecimalInput(widthInput);
+    const h = parseDecimalInput(heightInput);
+    const frontSheets = Math.max(1, Math.round(parseDecimalInput(sheetCountInput) || 1));
+    const leftW = parseDecimalInput(leftWidthInput);
+    const leftSheets = Math.max(1, Math.round(parseDecimalInput(leftSheetCountInput) || 1));
+    const rightW = parseDecimalInput(rightWidthInput);
+    const rightSheets = Math.max(1, Math.round(parseDecimalInput(rightSheetCountInput) || 1));
+    const qty = Math.max(1, Math.round(parseDecimalInput(qtyInput) || 1));
 
     const prod =
       itemMode === 'catalog'
         ? products.find((p) => p.id === selectedProductId)
         : undefined;
-    const category = prod ? prod.category : customCategory;
-    const isCurtain =
-      category === 'Cortina de Vidro' ||
-      (prod?.name ?? customName).toLowerCase().includes('sacada') ||
-      (prod?.name ?? customName).toLowerCase().includes('cortina');
+    const brand = prod?.brandId
+      ? brands.find((b) => b.id === prod.brandId)
+      : undefined;
+    const activeCategory = prod ? prod.category : customCategory;
+    const isGlassCurtain = activeCategory === 'Cortina de Vidro';
 
-    const segments: CurtainSegment[] = [];
-    if (isCurtain && curtainShape === 'L') {
-      segments.push(
-        {
-          label: 'Lateral',
-          widthMeters: parseNum(leftWidthInput),
-          glassCount: Math.max(1, Math.round(parseNum(leftLeavesInput) || 1)),
-        },
-        {
-          label: 'Frontal',
-          widthMeters: parseNum(frontWidthInput),
-          glassCount: Math.max(1, Math.round(parseNum(frontLeavesInput) || 1)),
+    const glassCurtainConfig: GlassCurtainConfig | null = isGlassCurtain
+      ? {
+          layout: curtainLayout,
+          lateralSide: curtainLateralSide,
+          stackingPoint: curtainStackingPoint,
+          frontWidthMeters: frontW,
+          frontSheetCount: frontSheets,
+          leftWidthMeters: leftW,
+          leftSheetCount: leftSheets,
+          rightWidthMeters: rightW,
+          rightSheetCount: rightSheets,
+          heightMeters: h,
         }
-      );
-    } else if (isCurtain && curtainShape === 'U') {
-      segments.push(
-        {
-          label: 'Lateral Esq.',
-          widthMeters: parseNum(leftWidthInput),
-          glassCount: Math.max(1, Math.round(parseNum(leftLeavesInput) || 1)),
-        },
-        {
-          label: 'Frontal',
-          widthMeters: parseNum(frontWidthInput),
-          glassCount: Math.max(1, Math.round(parseNum(frontLeavesInput) || 1)),
-        },
-        {
-          label: 'Lateral Dir.',
-          widthMeters: parseNum(rightWidthInput),
-          glassCount: Math.max(1, Math.round(parseNum(rightLeavesInput) || 1)),
-        }
-      );
+      : null;
+
+    const curtainSummary = glassCurtainConfig
+      ? resolveGlassCurtainSummary(glassCurtainConfig)
+      : null;
+    const w = curtainSummary ? curtainSummary.totalLinearWidthMeters : frontW;
+    const sheetCount = curtainSummary ? curtainSummary.totalSheetCount : frontSheets;
+
+    const glass = glassTypes.find((g) => g.id === selectedGlassId);
+    const glassBrand = glass?.brandId
+      ? brands.find((b) => b.id === glass.brandId)
+      : undefined;
+    const glassPrice =
+      customGlassPrice !== ''
+        ? parseDecimalInput(customGlassPrice)
+        : glass?.pricePerM2 ?? 0;
+
+    const allow3m = prod ? prod.allow3m : customAllow3m;
+    const cost3m = prod ? prod.cost3m : parseDecimalInput(customCost3m);
+    const allow6m = prod ? prod.allow6m : customAllow6m;
+    const cost6m = prod ? prod.cost6m : parseDecimalInput(customCost6m);
+    const extraCost = parseDecimalInput(customExtraCost);
+    const manualTotalCost =
+      manualItemTotalInput.trim() !== ''
+        ? parseDecimalInput(manualItemTotalInput)
+        : null;
+    const isRawUnpainted =
+      itemMode === 'catalog' ? Boolean(prod?.isRawUnpainted) : customIsRawUnpainted;
+
+    const editingLeftover =
+      editingItemId && editingReusedLeftoverId
+        ? leftovers.find((l) => l.id === editingReusedLeftoverId) ?? null
+        : null;
+
+    const cutPlan = calculateBarCutPlan({
+      widthMeters: w,
+      allow3m,
+      cost3m,
+      allow6m,
+      cost6m,
+      reusedLeftover: editingLeftover,
+    });
+
+    const compatible = findCompatibleLeftovers(
+      leftovers,
+      {
+        productId: prod?.id ?? null,
+        productName: prod ? prod.name : customName,
+        brandName: brand?.name ?? customBrandName,
+        colorName: selectedColor,
+      },
+      editingItemId
+        ? usedLeftoverIds.filter((id) => id !== editingReusedLeftoverId)
+        : usedLeftoverIds
+    );
+
+    const financials = calculateItemFinancials({
+      widthMeters: w,
+      heightMeters: h,
+      sheetCount,
+      quantity: qty,
+      glassPricePerM2: glassPrice,
+      extraMaterialCost: extraCost,
+      manualTotalCost,
+      cutPlan,
+      glassCurtainConfig,
+    });
+
+    const floorLevel =
+      floorLevelInput.trim() !== ''
+        ? Math.max(0, Math.round(Number(floorLevelInput)))
+        : null;
+
+    const glassRecommendation = evaluateCurtainGlassRecommendation({
+      category: activeCategory,
+      floorLevel,
+      widthMeters: w,
+      heightMeters: h,
+      sheetCount,
+      glassCurtainConfig,
+      glassThicknessMm: glass?.thicknessMm ?? null,
+      glassTypeName: glass?.name ?? 'Vidro Personalizado',
+    });
+
+    const recommended10mmGlass =
+      glassTypes.find(
+        (g) => g.thicknessMm >= 10 && /temperado.*incolor|incolor.*temperado/i.test(g.name)
+      ) ??
+      glassTypes.find((g) => g.thicknessMm >= 10) ??
+      null;
+
+    return {
+      w,
+      h,
+      sheetCount,
+      qty,
+      floorLevel,
+      isGlassCurtain,
+      glassCurtainConfig,
+      curtainSummary,
+      glassRecommendation,
+      recommended10mmGlass,
+      prod,
+      brand,
+      glass,
+      glassBrand,
+      glassPrice,
+      allow3m,
+      cost3m,
+      allow6m,
+      cost6m,
+      extraCost,
+      manualTotalCost,
+      isRawUnpainted,
+      cutPlan,
+      compatible,
+      financials,
+    };
+  }, [
+    widthInput,
+    heightInput,
+    sheetCountInput,
+    leftWidthInput,
+    leftSheetCountInput,
+    rightWidthInput,
+    rightSheetCountInput,
+    floorLevelInput,
+    curtainLayout,
+    curtainLateralSide,
+    curtainStackingPoint,
+    qtyInput,
+    itemMode,
+    products,
+    selectedProductId,
+    customCategory,
+    brands,
+    glassTypes,
+    selectedGlassId,
+    customGlassPrice,
+    manualItemTotalInput,
+    editingItemId,
+    editingReusedLeftoverId,
+    customAllow3m,
+    customCost3m,
+    customAllow6m,
+    customCost6m,
+    customExtraCost,
+    customIsRawUnpainted,
+    leftovers,
+    customName,
+    customBrandName,
+    selectedColor,
+    usedLeftoverIds,
+  ]);
+
+  const handleCancelEditItem = () => {
+    setEditingItemId(null);
+    setEditingReusedLeftoverId(null);
+    setCustomGlassPrice('');
+    setCustomExtraCost('0');
+    setManualItemTotalInput('');
+  };
+
+  const handleStartEditItem = (item: QuoteItem) => {
+    const toComma = (val: number) => String(val).replace('.', ',');
+    setFormError('');
+    setEditingItemId(item.id);
+    setEditingReusedLeftoverId(item.reusedLeftoverId ?? null);
+
+    const catalogMatch =
+      !item.isCustom && item.productId
+        ? products.find((p) => p.id === item.productId)
+        : undefined;
+
+    if (catalogMatch) {
+      setItemMode('catalog');
+      setSelectedProductId(catalogMatch.id);
     } else {
-      segments.push({
-        label: 'Frontal',
-        widthMeters: parseNum(frontWidthInput),
-        glassCount: Math.max(1, Math.round(parseNum(frontLeavesInput) || 1)),
-      });
+      setItemMode('custom');
+      setCustomName(item.productName);
+      setCustomCategory(item.category);
+      setCustomBrandName(item.brandName ?? '');
+      setCustomDiff(item.technicalDifferentials ?? '');
+      setCustomAllow3m(item.allow3m);
+      setCustomCost3m(toComma(item.cost3m));
+      setCustomAllow6m(item.allow6m);
+      setCustomCost6m(toComma(item.cost6m));
+      setCustomIsRawUnpainted(Boolean(item.isRawUnpainted));
     }
 
-    const totalWidth = segments.reduce((acc, s) => acc + s.widthMeters, 0);
+    setItemIsPremium(Boolean(item.isPremium));
+    setSelectedColor(item.colorName);
+    setSelectedGlassId(item.glassTypeId ?? '');
 
-    const roundedH = roundUp5cm(h);
-    const glassAreaM2 = segments.reduce((acc, seg) => {
-      if (seg.widthMeters <= 0 || h <= 0) return acc;
-      const leaves = Math.max(1, seg.glassCount);
-      const leafW = roundUp5cm(seg.widthMeters / leaves);
+    const catalogGlass = item.glassTypeId
+      ? glassTypes.find((g) => g.id === item.glassTypeId)
+      : undefined;
+    if (
+      !catalogGlass ||
+      Math.abs((catalogGlass.pricePerM2 ?? 0) - (item.glassPricePerM2 ?? 0)) > 0.005
+    ) {
+      setCustomGlassPrice(toComma(item.glassPricePerM2));
+    } else {
+      setCustomGlassPrice('');
+    }
+
+    setCustomExtraCost(
+      item.extraMaterialCost > 0 ? toComma(item.extraMaterialCost) : '0'
+    );
+    setManualItemTotalInput(
+      item.manualTotalCost !== null && item.manualTotalCost !== undefined
+        ? toComma(item.manualTotalCost)
+        : ''
+    );
+    setQtyInput(String(Math.max(1, item.quantity || 1)));
+
+    const curtainCfg = buildGlassCurtainConfigFromItem(item);
+    if (curtainCfg) {
+      setCurtainLayout(curtainCfg.layout);
+      setCurtainLateralSide(curtainCfg.lateralSide);
+      setCurtainStackingPoint(curtainCfg.stackingPoint);
+      setWidthInput(toComma(curtainCfg.frontWidthMeters));
+      setSheetCountInput(String(Math.max(1, curtainCfg.frontSheetCount)));
+      setLeftWidthInput(toComma(curtainCfg.leftWidthMeters || 1.4));
+      setLeftSheetCountInput(String(Math.max(1, curtainCfg.leftSheetCount || 2)));
+      setRightWidthInput(toComma(curtainCfg.rightWidthMeters || 1.4));
+      setRightSheetCountInput(String(Math.max(1, curtainCfg.rightSheetCount || 2)));
+      setHeightInput(toComma(curtainCfg.heightMeters));
+    } else {
+      setWidthInput(toComma(item.widthMeters));
+      setHeightInput(toComma(item.heightMeters));
+      setSheetCountInput(String(Math.max(1, item.sheetCount ?? 1)));
+    }
+    setFloorLevelInput(
+      item.floorLevel !== null && item.floorLevel !== undefined
+        ? String(item.floorLevel)
+        : ''
+    );
+
+    requestAnimationFrame(() => {
+      itemEditorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const handleAddItem = (reusedLeftover?: LeftoverStockItem) => {
+    setFormError('');
+    const d = draftItemPreview;
+    const productName = d.prod ? d.prod.name : customName.trim();
+    if (!productName) {
+      setFormError('Informe o nome do produto para adicionar ao orçamento.');
+      return;
+    }
+    if (d.w <= 0 || d.h <= 0) {
+      setFormError('Informe largura e altura válidas maiores que zero.');
+      return;
+    }
+
+    const activeLeftover =
+      reusedLeftover ??
+      (editingItemId && editingReusedLeftoverId
+        ? leftovers.find((l) => l.id === editingReusedLeftoverId) ?? null
+        : null);
+
+    const cutPlan = calculateBarCutPlan({
+      widthMeters: d.w,
+      allow3m: d.allow3m,
+      cost3m: d.cost3m,
+      allow6m: d.allow6m,
+      cost6m: d.cost6m,
+      reusedLeftover: activeLeftover,
+    });
+
+    const financials = calculateItemFinancials({
+      widthMeters: d.w,
+      heightMeters: d.h,
+      sheetCount: d.sheetCount,
+      quantity: d.qty,
+      glassPricePerM2: d.glassPrice,
+      extraMaterialCost: d.extraCost,
+      manualTotalCost: d.manualTotalCost,
+      cutPlan,
+      glassCurtainConfig: d.glassCurtainConfig,
+    });
+
+    const existingEditingItem = editingItemId
+      ? items.find((i) => i.id === editingItemId)
+      : undefined;
+
+    const nextItem: QuoteItem = {
+      id:
+        editingItemId ??
+        `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      isCustom: itemMode === 'custom',
+      productId: d.prod?.id ?? null,
+      productName,
+      category: d.prod ? d.prod.category : customCategory,
+      brandId: d.brand?.id ?? null,
+      brandName: d.brand ? d.brand.name : customBrandName.trim(),
+      brandLogoUrl: d.brand?.logoUrl ?? existingEditingItem?.brandLogoUrl ?? '',
+      brandCertificationSeal:
+        d.brand?.certificationSeal ??
+        existingEditingItem?.brandCertificationSeal ??
+        '',
+      photoUrl: d.prod?.photoUrl ?? existingEditingItem?.photoUrl ?? '',
+      detailPhotos:
+        d.prod
+          ? (d.prod.detailPhotos ?? []).filter(Boolean).slice(0, 2)
+          : existingEditingItem?.detailPhotos ?? [],
+      technicalDifferentials: d.prod
+        ? d.prod.technicalDifferentials
+        : customDiff.trim(),
+      colorName: selectedColor,
+      glassTypeId: d.glass?.id ?? null,
+      glassTypeName: d.glass?.name ?? 'Vidro Personalizado',
+      glassThicknessMm: d.glass?.thicknessMm ?? null,
+      glassPricePerM2: d.glassPrice,
+      floorLevel: d.isGlassCurtain ? d.floorLevel : null,
+      glassBrandId: d.glassBrand?.id ?? null,
+      glassBrandName: d.glassBrand?.name ?? '',
+      glassBrandLogoUrl: d.glassBrand?.logoUrl ?? '',
+      glassBrandCertificationSeal: d.glassBrand?.certificationSeal ?? '',
+      widthMeters: d.w,
+      heightMeters: d.h,
+      sheetCount: d.sheetCount,
+      billedSheetWidthMeters: financials.glassMetrics.billedSheetWidthMeters,
+      billedSheetHeightMeters: financials.glassMetrics.billedSheetHeightMeters,
+      billedAreaM2: financials.glassMetrics.totalBilledAreaM2,
+      glassAreaM2: financials.glassMetrics.totalBilledAreaM2,
+      curtainShape: d.glassCurtainConfig
+        ? mapCurtainLayoutToShape(d.glassCurtainConfig.layout)
+        : undefined,
+      curtainSegments: d.glassCurtainConfig
+        ? buildCurtainSegmentsFromConfig(d.glassCurtainConfig)
+        : undefined,
+      glassCurtainConfig: d.glassCurtainConfig,
+      quantity: d.qty,
+      allow3m: d.allow3m,
+      cost3m: d.cost3m,
+      allow6m: d.allow6m,
+      cost6m: d.cost6m,
+      extraMaterialCost: d.extraCost,
+      manualTotalCost: d.manualTotalCost,
+      isRawUnpainted: d.isRawUnpainted,
+      isPremium: itemIsPremium,
+      reusedLeftoverId: activeLeftover?.id ?? null,
+      cutPlan,
+      glassCost: financials.glassCost,
+      kitCost: financials.kitCost,
+      totalItemCost: financials.totalItemCost,
+    };
+
+    if (editingItemId) {
+      setItems((prev) =>
+        prev.map((it) => (it.id === editingItemId ? nextItem : it))
+      );
+      setEditingItemId(null);
+      setEditingReusedLeftoverId(null);
+      setSavedNotice('Item do orçamento atualizado!');
+      setTimeout(() => setSavedNotice(''), 2500);
+    } else {
+      setItems((prev) => [...prev, nextItem]);
+    }
+
+    setCustomGlassPrice('');
+    setCustomExtraCost('0');
+    setManualItemTotalInput('');
+    if (itemMode === 'custom') {
+      setCustomName('');
+      setCustomBrandName('');
+      setCustomDiff('');
+      setCustomIsRawUnpainted(false);
+      setItemIsPremium(false);
+    }
+  };
+
+  const handleToggleReuseOnExistingItem = (
+    itemId: string,
+    leftover: LeftoverStockItem | null
+  ) => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const cutPlan = calculateBarCutPlan({
+          widthMeters: item.widthMeters,
+          allow3m: item.allow3m,
+          cost3m: item.cost3m,
+          allow6m: item.allow6m,
+          cost6m: item.cost6m,
+          reusedLeftover: leftover,
+        });
+        const financials = calculateItemFinancials({
+          widthMeters: item.widthMeters,
+          heightMeters: item.heightMeters,
+          sheetCount: item.sheetCount,
+          quantity: item.quantity,
+          glassPricePerM2: item.glassPricePerM2,
+          extraMaterialCost: item.extraMaterialCost,
+          manualTotalCost: item.manualTotalCost,
+          cutPlan,
+          glassCurtainConfig: item.glassCurtainConfig,
+        });
+        return {
+          ...item,
+          reusedLeftoverId: leftover?.id ?? null,
+          cutPlan,
+          billedSheetWidthMeters: financials.glassMetrics.billedSheetWidthMeters,
+          billedSheetHeightMeters: financials.glassMetrics.billedSheetHeightMeters,
+          billedAreaM2: financials.glassMetrics.totalBilledAreaM2,
+          glassCost: financials.glassCost,
+          kitCost: financials.kitCost,
+          totalItemCost: financials.totalItemCost,
+        };
+      })
+    );
+  };
+
+  const handleRemoveItem = (id: string) => {
+    setItems((prev) => prev.filter((i) => i.id !== id));
+    if (editingItemId === id) {
+      handleCancelEditItem();
+    }
+  };
+
+  const handleAddWarranty = () => {
+    setWarranties((prev) => [
+      ...prev,
+      {
+        id: `war-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: '',
+        duration: 1,
+        unit: 'Anos',
+      },
+    ]);
+  };
+
+  const handleUpdateWarranty = (
+    id: string,
+    patch: Partial<ProjectWarrantyItem>
+  ) => {
+    setWarranties((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, ...patch } : w))
+    );
+  };
+
+  const handleRemoveWarranty = (id: string) => {
+    setWarranties((prev) => prev.filter((w) => w.id !== id));
+  };
+
+  const outsourcedPaintingCost = parseDecimalInput(outsourcedPaintingInput);
+
+  const hasRawUnpaintedKit =
+    draftItemPreview.isRawUnpainted ||
+    items.some((item) => Boolean(item.isRawUnpainted)) ||
+    outsourcedPaintingCost > 0;
+
+  const productSearchOptions = useMemo(
+    () =>
+      products.map((p) => {
+        const br = brands.find((b) => b.id === p.brandId);
+        const isPremium = p.isPremium ?? isPremiumPartnerBrand(br?.name);
+        return {
+          value: p.id,
+          label: p.name,
+          subtitle: [p.category, br?.name].filter(Boolean).join(' · '),
+          badge: p.isRawUnpainted
+            ? 'Cru / Sem Pintura'
+            : isPremium
+            ? 'Linha Premium'
+            : undefined,
+          rightText: p.allow3m
+            ? formatCurrencyBRL(p.cost3m)
+            : p.allow6m
+            ? formatCurrencyBRL(p.cost6m)
+            : undefined,
+          searchText: [
+            p.name,
+            p.category,
+            br?.name ?? '',
+            p.technicalDifferentials,
+            isPremium ? 'linha premium' : '',
+            p.isRawUnpainted ? 'cru sem pintura pintura terceirizada' : '',
+          ].join(' '),
+        };
+      }),
+    [products, brands]
+  );
+
+  const glassSearchOptions = useMemo(
+    () =>
+      glassTypes.map((g) => {
+        const gBrand = g.brandId ? brands.find((b) => b.id === g.brandId) : undefined;
+        return {
+          value: g.id,
+          label: g.name,
+          subtitle: gBrand
+            ? `Espessura ${g.thicknessMm}mm · ${gBrand.name}`
+            : `Espessura ${g.thicknessMm}mm`,
+          badge: gBrand?.name,
+          rightText: `${formatCurrencyBRL(g.pricePerM2)}/m²`,
+          searchText: [
+            g.name,
+            gBrand?.name ?? '',
+            gBrand?.certificationSeal ?? '',
+            `${g.thicknessMm}mm`,
+            String(g.thicknessMm),
+            String(g.pricePerM2),
+          ].join(' '),
+        };
+      }),
+    [glassTypes, brands]
+  );
+
+  const laborInstallationCost = parseDecimalInput(laborInstallationInput);
+  const insumosPercent = parseDecimalInput(insumosPercentInput);
+  const fuelCost = parseDecimalInput(fuelCostInput);
+  const helperDailyCount = parseDecimalInput(helperDailyCountInput);
+  const helperDailyRate = parseDecimalInput(helperDailyRateInput);
+  const profitMarginPercentValue = parseDecimalInput(profitPercentInput);
+  const profitFixedValue = parseDecimalInput(profitFixedInput);
+
+  const cleanedWarranties = useMemo(
+    () =>
+      warranties
+        .filter((w) => w.title.trim().length > 0)
+        .map((w) => ({
+          ...w,
+          title: w.title.trim(),
+          duration: Math.max(1, Math.round(Number(w.duration) || 1)),
+          description: w.description?.trim() || undefined,
+        })),
+    [warranties]
+  );
+
+  const { internalCosts, pricing } = useMemo(
+    () =>
+      calculateQuoteFinancials({
+        items,
+        laborInstallationCost,
+        insumosPercent,
+        fuelCost,
+        helperDailyCount,
+        helperDailyRate,
+        includeArt,
+        artCost: settings.artCost,
+        outsourcedPaintingCost: hasRawUnpaintedKit ? outsourcedPaintingCost : 0,
+        profitMode,
+        profitMarginPercent: profitMarginPercentValue,
+        profitFixedValue,
+        warranties: cleanedWarranties,
+        infinitePayRates: settings.infinitePayRates,
+      }),
+    [
+      items,
+      laborInstallationCost,
+      insumosPercent,
+      fuelCost,
+      helperDailyCount,
+      helperDailyRate,
+      includeArt,
+      settings.artCost,
+      hasRawUnpaintedKit,
+      outsourcedPaintingCost,
+      profitMode,
+      profitMarginPercentValue,
+      profitFixedValue,
+      cleanedWarranties,
+      settings.infinitePayRates,
+    ]
+  );
+
+  const handleSwitchProfitMode = (nextMode: ProfitSimulatorMode) => {
+    if (nextMode === profitMode) return;
+    if (nextMode === 'fixed') {
+      setProfitFixedInput(
+        pricing.netProfitAtCashPrice > 0
+          ? pricing.netProfitAtCashPrice.toFixed(2).replace('.', ',')
+          : profitFixedInput || '0'
+      );
+    } else {
+      const nextPct =
+        internalCosts.totalInternalCost > 0
+          ? roundCurrency(
+              (pricing.netProfitAtCashPrice / internalCosts.totalInternalCost) * 100
+            )
+          : profitMarginPercentValue;
+      setProfitPercentInput(String(nextPct).replace('.', ','));
+    }
+    setProfitMode(nextMode);
+  };
+
+  const reverseFeePercent = useMemo(() => {
+    if (reverseMethod === 'pix') return 0;
+    if (reverseMethod === 'debit') return settings.infinitePayRates.debit;
+    if (reverseMethod === '1x') return settings.infinitePayRates.credit1x;
+    const n = Number(reverseMethod.replace('x', ''));
+    return settings.infinitePayRates.installments[n] ?? 0;
+  }, [reverseMethod, settings.infinitePayRates]);
+
+  const reverseAnalysis = useMemo(() => {
+    const target = parseDecimalInput(reverseTargetPrice);
+    return calculateReverseDiscount({
+      targetClosingPrice: target,
+      feePercent: reverseFeePercent,
+      totalInternalCost: internalCosts.totalInternalCost,
+    });
+  }, [reverseTargetPrice, reverseFeePercent, internalCosts.totalInternalCost]);
+
+  const buildCurrentQuoteObject = (): Quote => ({
+    id: quoteId,
+    publicToken,
+    quoteNumber: quoteNumber.trim() || `FG-${Date.now()}`,
+    status,
+    clientName: clientName.trim(),
+    clientPhone: clientPhone.trim(),
+    clientAddress: clientAddress.trim(),
+    clientDocument: initialQuote?.clientDocument ?? '',
+    visitDatetime,
+    validityDays: Math.max(1, validityDays),
+    validUntil,
+    notes: notes.trim(),
+    items,
+    warranties: cleanedWarranties,
+    internalCosts,
+    pricing,
+    stockCommitted: initialQuote?.stockCommitted ?? false,
+    approvedAt: initialQuote?.approvedAt ?? null,
+    createdAt: initialQuote?.createdAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const handleSave = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setFormError('');
+    if (!clientName.trim()) {
+      setFormError('Informe o nome do cliente para salvar o orçamento.');
+      return;
+    }
+    if (items.length === 0) {
+      setFormError('Adicione pelo menos 1 item ao orçamento.');
+      return;
+    }
+    const q = buildCurrentQuoteObject();
+    await onSaveQuote(q);
+    setSavedNotice('Orçamento salvo com sucesso!');
+    setTimeout(() => setSavedNotice(''), 3000);
+  };
+
+  const handleSaveAndPreview = async () => {
+    setFormError('');
+    if (!clientName.trim() || items.length === 0) {
+      setFormError('Preencha o nome do cliente e adicione ao menos 1 item.');
+      return;
+    }
+    const q = buildCurrentQuoteObject();
+    await onSaveQuote(q);
+    onPreviewPublicQuote(q);
+  };
+
+  const handleCopyClientLink = async () => {
+    if (!clientName.trim() || items.length === 0) {
+      setFormError('Salve ou preencha o cliente e os itens antes de compartilhar.');
+      return;
+    }
+    const q = buildCurrentQuoteObject();
+    await onSaveQuote(q);
+    const link = buildClientProposalUrl(q.publicToken);
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const currentSnapshotQuote = buildCurrentQuoteObject();
+
+  return (
+    <div className="space-y-6 pb-10">
+      {/* Top Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="p-2 rounded-xl border border-slate-200 bg-white text-slate-600 hover:text-slate-900 cursor-pointer"
+            aria-label="Voltar para o Painel"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div>
+            <h1 className="font-display text-2xl font-bold text-slate-900 tracking-tight">
+              {isEditing ? `Editar Orçamento ${quoteNumber}` : 'Novo Orçamento'}
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Cálculo inteligente de varas (3m/6m), reaproveitamento de sobras e margem líquida protegida.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSaveAndPreview}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:border-[#00A8E8] text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-[#00A8E8]" />
+            <span>Ver Proposta Pública</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopyClientLink}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:border-[#00A8E8] text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            {copiedLink ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-slate-500" />
+            )}
+            <span>{copiedLink ? 'Link Copiado!' : 'Copiar Link'}</span>
+          </button>
+
+          <a
+            href={buildClientWhatsAppUrl(currentSnapshotQuote, settings)}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => {
+              if (clientName.trim() && items.length > 0) {
+                void onSaveQuote(currentSnapshotQuote);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>Enviar Proposta ao Cliente</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={() => setShowInternalTextModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <MessageSquare className="w-3.5 h-3.5 text-[#00A8E8]" />
+            <span>Enviar Resumo Interno (WhatsApp)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSave()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>Salvar Orçamento</span>
+          </button>
+        </div>
+      </div>
+
+      {formError && (
+        <div
+          role="alert"
+          className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700"
+        >
+          {formError}
+        </div>
+      )}
+
+      {savedNotice && (
+        <div className="px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-700 flex items-center gap-2">
+          <Check className="w-4 h-4" />
+          <span>{savedNotice}</span>
+        </div>
+      )}
+
+      {/* Main 12-col layout: Left (Client + Items), Right (Internal Financial Engine) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div className="xl:col-span-7 space-y-6">
+          {/* 1. Cliente e Visita Técnica */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                1. Dados do Cliente & Visita Técnica
+              </h2>
+              <span className="font-mono text-xs text-slate-500">{quoteNumber}</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Nome do Cliente *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  placeholder="Ex: João Silva / Condomínio Solar"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Telefone / WhatsApp
+                </label>
+                <input
+                  type="text"
+                  value={clientPhone}
+                  onChange={(e) => setClientPhone(e.target.value)}
+                  placeholder="(21) 99999-9999"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Endereço da Obra
+                </label>
+                <input
+                  type="text"
+                  value={clientAddress}
+                  onChange={(e) => setClientAddress(e.target.value)}
+                  placeholder="Rua, número, complemento, bairro e cidade"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                />
+              </div>
+
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Data / Hora da Visita Técnica
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={visitDatetime}
+                    onChange={(e) => setVisitDatetime(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Validade (dias)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={validityDays || ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/\D/g, '');
+                      const d = raw === '' ? 0 : Math.max(1, Number(raw));
+                      setValidityDays(d);
+                      if (d >= 1) setValidUntil(addDaysIso(d));
+                    }}
+                    onBlur={() => {
+                      if (!validityDays || validityDays < 1) {
+                        setValidityDays(1);
+                        setValidUntil(addDaysIso(1));
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                  />
+                </div>
+
+                <div className="sm:col-span-5">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Status do Funil
+                  </label>
+                  <select
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as QuoteStatus)}
+                    className="w-full px-3 py-2 text-sm font-medium border border-slate-200 rounded-lg bg-white"
+                  >
+                    {QUOTE_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Observações Técnicas / Código do Orçamento
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={quoteNumber}
+                    onChange={(e) => setQuoteNumber(e.target.value)}
+                    aria-label="Código do orçamento"
+                    className="px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                  />
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Detalhes da instalação, horário de condomínio, etc."
+                    className="sm:col-span-2 px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Adicionar / Editar Item (Catálogo ou Personalizado) */}
+          <section
+            ref={itemEditorRef}
+            className={`bg-white border rounded-xl p-5 space-y-4 transition-colors ${
+              editingItemId ? 'border-[#00A8E8] ring-1 ring-[#00A8E8]/30' : 'border-slate-200'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  {editingItemId
+                    ? '2. Editando Item do Orçamento'
+                    : '2. Itens do Orçamento & Motor de Cortes'}
+                </h2>
+                {editingItemId && (
+                  <p className="text-xs text-[#0077A8] font-medium mt-0.5">
+                    Ajuste as medidas, acabamento, vidro ou valor e clique em Salvar Alterações.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 self-start">
+                {editingItemId && (
+                  <button
+                    type="button"
+                    data-cancel-edit-item="true"
+                    onClick={handleCancelEditItem}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cancelar</span>
+                  </button>
+                )}
+
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setItemMode('catalog');
+                      const prod = products.find((p) => p.id === selectedProductId);
+                      const br = prod?.brandId
+                        ? brands.find((b) => b.id === prod.brandId)
+                        : undefined;
+                      setItemIsPremium(
+                        prod?.isPremium ?? isPremiumPartnerBrand(br?.name)
+                      );
+                    }}
+                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                      itemMode === 'catalog'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Do Catálogo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setItemMode('custom');
+                      setItemIsPremium(isPremiumPartnerBrand(customBrandName));
+                    }}
+                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                      itemMode === 'custom'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    + Item Personalizado
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {itemMode === 'catalog' ? (
+              <div className="space-y-2">
+                <SearchableSelect
+                  id="quote-product-search"
+                  label="Produto / Kit do Catálogo"
+                  value={selectedProductId}
+                  onChange={(val) => {
+                    setSelectedProductId(val);
+                    const prod = products.find((p) => p.id === val);
+                    const br = prod?.brandId
+                      ? brands.find((b) => b.id === prod.brandId)
+                      : undefined;
+                    setItemIsPremium(
+                      prod?.isPremium ?? isPremiumPartnerBrand(br?.name)
+                    );
+                  }}
+                  options={productSearchOptions}
+                  placeholder="Digite parte do nome, marca ou código (ex: F1, Sem Rolamento, AL)..."
+                  emptyMessage="Nenhum kit ou produto encontrado no catálogo."
+                />
+                {draftItemPreview.isRawUnpainted && (
+                  <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    <Paintbrush className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>
+                      Kit marcado como <strong>Cru / Sem Pintura</strong> — campo{' '}
+                      <strong>Custo da Pintura Terceirizada (R$)</strong> liberado no Painel Financeiro Interno.
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Nome do Item Personalizado *
+                  </label>
+                  <input
+                    type="text"
+                    value={customName}
+                    onChange={(e) => setCustomName(e.target.value)}
+                    placeholder="Ex: Guarda-corpo em Inox"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Marca / Linha (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={customBrandName}
+                    onChange={(e) => {
+                      const nextBrand = e.target.value;
+                      setCustomBrandName(nextBrand);
+                      if (isPremiumPartnerBrand(nextBrand)) {
+                        setItemIsPremium(true);
+                      }
+                    }}
+                    placeholder="Ex: AL Indústria ou Olgacolor"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Categoria
+                  </label>
+                  <select
+                    value={customCategory}
+                    onChange={(e) => setCustomCategory(e.target.value as ProductCategory)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                  >
+                    {PRODUCT_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={customAllow3m}
+                      onChange={(e) => setCustomAllow3m(e.target.checked)}
+                    />
+                    <span>Vara 3m (R$)</span>
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    disabled={!customAllow3m}
+                    value={customCost3m}
+                    onChange={(e) =>
+                      setCustomCost3m(e.target.value.replace(/[^0-9.,]/g, ''))
+                    }
+                    className="w-24 px-2 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={customAllow6m}
+                      onChange={(e) => setCustomAllow6m(e.target.checked)}
+                    />
+                    <span>Vara 6m (R$)</span>
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    disabled={!customAllow6m}
+                    value={customCost6m}
+                    onChange={(e) =>
+                      setCustomCost6m(e.target.value.replace(/[^0-9.,]/g, ''))
+                    }
+                    className="w-24 px-2 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Diferenciais Técnicos (visíveis ao cliente)
+                  </label>
+                  <input
+                    type="text"
+                    value={customDiff}
+                    onChange={(e) => setCustomDiff(e.target.value)}
+                    placeholder="Ex: Instalação com chumbamento químico e acabamento escovado"
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={customIsRawUnpainted}
+                      onChange={(e) => setCustomIsRawUnpainted(e.target.checked)}
+                    />
+                    <span>Kit Cru / Sem Pintura (exibe Custo da Pintura Terceirizada no painel interno)</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* Common measurements, color & glass */}
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <SearchableSelect
+                  id="quote-glass-search"
+                  label="Vidro ou Espelho"
+                  value={selectedGlassId}
+                  onChange={(val) => {
+                    setSelectedGlassId(val);
+                    setCustomGlassPrice('');
+                  }}
+                  options={glassSearchOptions}
+                  placeholder="Digite nome, marca ou espessura (ex: 8mm, Guardian, AGC)..."
+                  emptyMessage="Nenhum tipo de vidro encontrado."
+                />
+
+                <div>
+                  <label
+                    htmlFor="quote-color-select"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Cor Acabamento
+                  </label>
+                  <select
+                    id="quote-color-select"
+                    value={selectedColor}
+                    onChange={(e) => setSelectedColor(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                  >
+                    {selectedColor &&
+                      !finishColors.some((c) => c.name === selectedColor) && (
+                        <option value={selectedColor}>{selectedColor}</option>
+                      )}
+                    {finishColors.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Per-item glass m² override + extra cost + direct total value override */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50/70 border border-slate-200 items-end">
+                <div>
+                  <label
+                    htmlFor="quote-custom-glass-price-input"
+                    className="block text-[11px] font-medium text-slate-700 mb-1"
+                  >
+                    Valor do Vidro (R$/m²)
+                  </label>
+                  <input
+                    id="quote-custom-glass-price-input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder={
+                      draftItemPreview.glass
+                        ? `Padrão: ${String(draftItemPreview.glass.pricePerM2).replace('.', ',')}`
+                        : '0,00'
+                    }
+                    value={customGlassPrice}
+                    onChange={(e) =>
+                      setCustomGlassPrice(e.target.value.replace(/[^0-9.,]/g, ''))
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="quote-item-extra-cost-input"
+                    className="block text-[11px] font-medium text-slate-700 mb-1"
+                  >
+                    Extras / Acessórios (R$)
+                  </label>
+                  <input
+                    id="quote-item-extra-cost-input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    value={customExtraCost}
+                    onChange={(e) =>
+                      setCustomExtraCost(e.target.value.replace(/[^0-9.,]/g, ''))
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="quote-manual-total-input"
+                    className="block text-[11px] font-medium text-slate-700 mb-1"
+                  >
+                    Valor Manual Total (R$)
+                  </label>
+                  <input
+                    id="quote-manual-total-input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Automático (Kit + Vidro)"
+                    value={manualItemTotalInput}
+                    onChange={(e) =>
+                      setManualItemTotalInput(
+                        e.target.value.replace(/[^0-9.,]/g, '')
+                      )
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              {draftItemPreview.glassBrand && (
+                <div
+                  data-glass-brand-preview="true"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <ShieldCheck className="w-4 h-4 text-[#00A8E8] shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-900">
+                        Marca do Vidro/Espelho: {draftItemPreview.glassBrand.name}
+                      </span>
+                      {draftItemPreview.glassBrand.certificationSeal && (
+                        <p className="text-[11px] text-slate-600 mt-0.5">
+                          {draftItemPreview.glassBrand.certificationSeal}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 shrink-0 self-start sm:self-center">
+                    <BrandMark
+                      name={draftItemPreview.glassBrand.name}
+                      logoUrl={draftItemPreview.glassBrand.logoUrl}
+                      size="sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {draftItemPreview.isGlassCurtain ? (
+                <div
+                  data-glass-curtain-configurator="true"
+                  className="p-4 rounded-xl bg-slate-50/80 border border-slate-200 space-y-4"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Configurador 3D da Cortina de Vidro
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Escolha o formato, o andar da instalação, o recolhimento a 90° e as medidas de cada lado.
+                      </div>
+                    </div>
+                    <div className="sm:w-52 shrink-0">
+                      <label
+                        htmlFor="quote-floor-level-select"
+                        className="block text-[11px] font-semibold text-slate-700 mb-1"
+                      >
+                        Andar da Instalação
+                      </label>
+                      <select
+                        id="quote-floor-level-select"
+                        value={floorLevelInput}
+                        onChange={(e) => setFloorLevelInput(e.target.value)}
+                        aria-label="Andar da instalação da cortina de vidro"
+                        className="w-full px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg"
+                      >
+                        <option value="">Selecionar andar...</option>
+                        <option value="0">Térreo / Casa</option>
+                        {Array.from({ length: 30 }, (_, idx) => idx + 1).map((floor) => (
+                          <option key={floor} value={String(floor)}>
+                            {floor}º andar
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Formato & Ponto de Recolhimento */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                        Formato do Envidraçamento
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Formato da cortina de vidro"
+                        className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-200/70 border border-slate-200"
+                      >
+                        {(
+                          [
+                            { value: 'straight', label: 'Horizontal (Reta)' },
+                            { value: 'l_shape', label: 'Em L' },
+                            { value: 'u_shape', label: 'Em U' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-curtain-layout-btn={opt.value}
+                            onClick={() => {
+                              setCurtainLayout(opt.value);
+                              if (opt.value === 'u_shape') {
+                                setCurtainStackingPoint('both');
+                              }
+                            }}
+                            className={`px-2 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              curtainLayout === opt.value
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                        Ponto de Recolhimento (Folhas 90°)
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Ponto de recolhimento das folhas"
+                        className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-200/70 border border-slate-200"
+                      >
+                        {(
+                          [
+                            { value: 'left', label: 'Esquerda' },
+                            { value: 'right', label: 'Direita' },
+                            { value: 'both', label: 'Ambos' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-curtain-stacking-btn={opt.value}
+                            onClick={() => setCurtainStackingPoint(opt.value)}
+                            className={`px-2 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              curtainStackingPoint === opt.value
+                                ? 'bg-[#00A8E8] text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {curtainLayout === 'l_shape' && (
+                    <div>
+                      <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                        Posição da Lateral (Formato em L)
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Posição da lateral em L"
+                        className="inline-grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70 border border-slate-200"
+                      >
+                        {(
+                          [
+                            { value: 'left', label: 'Lateral Esquerda + Frontal' },
+                            { value: 'right', label: 'Frontal + Lateral Direita' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-curtain-lateral-btn={opt.value}
+                            onClick={() => setCurtainLateralSide(opt.value)}
+                            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              curtainLateralSide === opt.value
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Segment Measurements Grid */}
+                  <div className="space-y-2.5">
+                    {(curtainLayout === 'u_shape' ||
+                      (curtainLayout === 'l_shape' &&
+                        curtainLateralSide === 'left')) && (
+                      <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-white border border-slate-200">
+                        <div>
+                          <label
+                            htmlFor="quote-left-width-input"
+                            className="block text-xs font-medium text-slate-700 mb-1"
+                          >
+                            Largura Lateral Esquerda (m)
+                          </label>
+                          <input
+                            id="quote-left-width-input"
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0,00"
+                            value={leftWidthInput}
+                            onChange={(e) =>
+                              setLeftWidthInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                            }
+                            aria-label="Largura lateral esquerda em metros"
+                            className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="quote-left-sheets-input"
+                            className="block text-xs font-medium text-slate-700 mb-1"
+                          >
+                            Folhas Lateral Esquerda
+                          </label>
+                          <input
+                            id="quote-left-sheets-input"
+                            type="text"
+                            inputMode="numeric"
+                            value={leftSheetCountInput}
+                            onChange={(e) =>
+                              setLeftSheetCountInput(e.target.value.replace(/\D/g, ''))
+                            }
+                            aria-label="Folhas lateral esquerda"
+                            className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                          />
+                        </div>
+                        <div className="col-span-2 text-[11px] text-[#0077A8] font-medium">
+                          Tamanho estimado de cada folha (Lateral Esquerda):{' '}
+                          <strong className="font-mono text-slate-900">
+                            {
+                              formatEstimatedSheetDimensions(
+                                parseDecimalInput(leftWidthInput),
+                                Math.max(1, Math.round(parseDecimalInput(leftSheetCountInput) || 1)),
+                                draftItemPreview.h
+                              ).dimensionsText
+                            }
+                          </strong>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-lg bg-white border border-slate-200">
+                      <div>
+                        <label
+                          htmlFor="quote-width-input"
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Largura Frontal (m)
+                        </label>
+                        <input
+                          id="quote-width-input"
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="0,00"
+                          value={widthInput}
+                          onChange={(e) =>
+                            setWidthInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                          }
+                          aria-label="Largura frontal em metros"
+                          className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="quote-sheet-count-input"
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Folhas Frontal
+                        </label>
+                        <input
+                          id="quote-sheet-count-input"
+                          type="text"
+                          inputMode="numeric"
+                          value={sheetCountInput}
+                          onChange={(e) =>
+                            setSheetCountInput(e.target.value.replace(/\D/g, ''))
+                          }
+                          aria-label="Quantidade de folhas frontal"
+                          className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="quote-height-input"
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Altura Única (m)
+                        </label>
+                        <input
+                          id="quote-height-input"
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="0,00"
+                          value={heightInput}
+                          onChange={(e) =>
+                            setHeightInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                          }
+                          aria-label="Altura em metros"
+                          className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="quote-qty-input"
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Quantidade
+                        </label>
+                        <input
+                          id="quote-qty-input"
+                          type="text"
+                          inputMode="numeric"
+                          value={qtyInput}
+                          onChange={(e) =>
+                            setQtyInput(e.target.value.replace(/\D/g, ''))
+                          }
+                          aria-label="Quantidade"
+                          className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                        />
+                      </div>
+
+                      <div className="col-span-2 sm:col-span-4 text-[11px] text-[#0077A8] font-medium pt-0.5">
+                        Tamanho estimado de cada folha (Frontal):{' '}
+                        <strong className="font-mono text-slate-900">
+                          {
+                            formatEstimatedSheetDimensions(
+                              parseDecimalInput(widthInput),
+                              Math.max(1, Math.round(parseDecimalInput(sheetCountInput) || 1)),
+                              draftItemPreview.h
+                            ).dimensionsText
+                          }
+                        </strong>
+                      </div>
+                    </div>
+
+                    {(curtainLayout === 'u_shape' ||
+                      (curtainLayout === 'l_shape' &&
+                        curtainLateralSide === 'right')) && (
+                      <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-white border border-slate-200">
+                        <div>
+                          <label
+                            htmlFor="quote-right-width-input"
+                            className="block text-xs font-medium text-slate-700 mb-1"
+                          >
+                            Largura Lateral Direita (m)
+                          </label>
+                          <input
+                            id="quote-right-width-input"
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0,00"
+                            value={rightWidthInput}
+                            onChange={(e) =>
+                              setRightWidthInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                            }
+                            aria-label="Largura lateral direita em metros"
+                            className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="quote-right-sheets-input"
+                            className="block text-xs font-medium text-slate-700 mb-1"
+                          >
+                            Folhas Lateral Direita
+                          </label>
+                          <input
+                            id="quote-right-sheets-input"
+                            type="text"
+                            inputMode="numeric"
+                            value={rightSheetCountInput}
+                            onChange={(e) =>
+                              setRightSheetCountInput(e.target.value.replace(/\D/g, ''))
+                            }
+                            aria-label="Folhas lateral direita"
+                            className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                          />
+                        </div>
+                        <div className="col-span-2 text-[11px] text-[#0077A8] font-medium">
+                          Tamanho estimado de cada folha (Lateral Direita):{' '}
+                          <strong className="font-mono text-slate-900">
+                            {
+                              formatEstimatedSheetDimensions(
+                                parseDecimalInput(rightWidthInput),
+                                Math.max(1, Math.round(parseDecimalInput(rightSheetCountInput) || 1)),
+                                draftItemPreview.h
+                              ).dimensionsText
+                            }
+                          </strong>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Discreet Technical Glass Recommendation / Alert Button */}
+                  <CurtainGlassAlertBadge
+                    audience="internal"
+                    recommendation={draftItemPreview.glassRecommendation}
+                    recommended10mmLabel={draftItemPreview.recommended10mmGlass?.name}
+                    onApplyRecommended10mm={
+                      draftItemPreview.recommended10mmGlass
+                        ? () => {
+                            setSelectedGlassId(draftItemPreview.recommended10mmGlass!.id);
+                            setCustomGlassPrice('');
+                          }
+                        : undefined
+                    }
+                  />
+
+                  {/* Interactive 3D Perspective Technical Diagram */}
+                  {draftItemPreview.glassCurtainConfig && (
+                    <Cortina3DPreview
+                      config={draftItemPreview.glassCurtainConfig}
+                      colorName={selectedColor}
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label
+                      htmlFor="quote-width-input"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Largura Total (m)
+                    </label>
+                    <input
+                      id="quote-width-input"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      value={widthInput}
+                      onChange={(e) =>
+                        setWidthInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                      }
+                      aria-label="Largura total em metros"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="quote-height-input"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Altura (m)
+                    </label>
+                    <input
+                      id="quote-height-input"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0,00"
+                      value={heightInput}
+                      onChange={(e) =>
+                        setHeightInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                      }
+                      aria-label="Altura em metros"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="quote-sheet-count-input"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Qtd. de Folhas
+                    </label>
+                    <input
+                      id="quote-sheet-count-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={sheetCountInput}
+                      onChange={(e) =>
+                        setSheetCountInput(e.target.value.replace(/\D/g, ''))
+                      }
+                      aria-label="Quantidade de folhas de vidro"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="quote-qty-input"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Quantidade
+                    </label>
+                    <input
+                      id="quote-qty-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={qtyInput}
+                      onChange={(e) =>
+                        setQtyInput(e.target.value.replace(/\D/g, ''))
+                      }
+                      aria-label="Quantidade"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-cyan-50/70 border border-[#00A8E8]/35 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={itemIsPremium}
+                  onChange={(e) => setItemIsPremium(e.target.checked)}
+                  className="mt-0.5 rounded border-[#00A8E8] text-[#00A8E8]"
+                />
+                <div className="text-xs">
+                  <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                    <Award className="w-3.5 h-3.5 text-[#00A8E8]" />
+                    <span>Produto Linha Premium</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    Ativado automaticamente para itens Olgacolor e Ideia Glass. Exibe cartão especial em azul ciano na proposta do cliente.
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {/* Itemized Real-Time Item Cost Calculation Card */}
+            <div
+              data-item-calculation-card="true"
+              className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                  <Scissors className="w-4 h-4 text-[#00A8E8] shrink-0" />
+                  <span>Cálculo Detalhado do Item</span>
+                </div>
+                <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+                  {formatMeters(draftItemPreview.w)} lineares ·{' '}
+                  {draftItemPreview.financials.glassMetrics.sheetCount}{' '}
+                  {draftItemPreview.financials.glassMetrics.sheetCount === 1
+                    ? 'folha'
+                    : 'folhas'}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {/* Detalhamento do Kit */}
+                <div
+                  data-calc-kit-row="true"
+                  className="bg-white border border-slate-200/90 rounded-lg px-3 py-2.5 space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Kit Alumínio (
+                      {formatKitVarasLabel(
+                        draftItemPreview.cutPlan,
+                        draftItemPreview.qty
+                      )}
+                      {draftItemPreview.extraCost > 0 ? ' + Extras' : ''}
+                      ):
+                    </span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatCurrencyBRL(draftItemPreview.financials.kitCost)}
+                    </span>
+                  </div>
+                  {draftItemPreview.cutPlan.newLeftoverMeters > 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      Sobra prevista no corte:{' '}
+                      <span className="font-mono font-medium text-slate-700">
+                        {formatMeters(draftItemPreview.cutPlan.newLeftoverMeters)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Detalhamento e m² do Vidro */}
+                <div
+                  data-calc-glass-row="true"
+                  className="bg-white border border-slate-200/90 rounded-lg px-3 py-2.5 space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
+                      <span>
+                        Vidro (
+                        <span className="font-mono">
+                          {formatAreaM2(
+                            draftItemPreview.financials.glassMetrics.totalBilledAreaM2
+                          )}
+                        </span>{' '}
+                        ×{' '}
+                        <span className="font-mono">
+                          {formatCurrencyBRL(draftItemPreview.glassPrice)}/m²
+                        </span>
+                        ):
+                      </span>
+                    </span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatCurrencyBRL(draftItemPreview.financials.glassCost)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 pl-5">
+                    Arredondamento 5 em 5 cm por folha:{' '}
+                    {draftItemPreview.financials.glassMetrics.sideBreakdowns.map(
+                      (sb, sIdx) => (
+                        <span key={sb.sideKey}>
+                          {sIdx > 0 ? ' + ' : ''}
+                          {draftItemPreview.financials.glassMetrics.sideBreakdowns
+                            .length > 1
+                            ? `${sb.label}: `
+                            : ''}
+                          <span className="font-mono text-slate-700">
+                            {sb.sheetCount}× ({formatMeters(sb.billedSheetWidthMeters)} ×{' '}
+                            {formatMeters(sb.billedSheetHeightMeters)})
+                          </span>
+                        </span>
+                      )
+                    )}
+                    {draftItemPreview.qty > 1
+                      ? ` × ${draftItemPreview.qty} un.`
+                      : ''}
+                  </div>
+                </div>
+
+                {/* Custo Total do Item em Destaque */}
+                <div
+                  data-calc-total-row="true"
+                  className="rounded-lg bg-[#111827] text-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span className="text-xs font-bold tracking-tight flex items-center gap-2">
+                    <span>Custo Total do Item:</span>
+                    {draftItemPreview.financials.isManualOverride && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#00A8E8]/20 text-[#00A8E8] text-[10px] font-semibold">
+                        Valor Manual
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-mono text-sm font-bold text-[#00A8E8] tabular-nums">
+                    {formatCurrencyBRL(draftItemPreview.financials.totalItemCost)}
+                  </span>
+                </div>
+              </div>
+
+              {draftItemPreview.compatible.length > 0 && (
+                <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="text-xs text-cyan-800 font-medium flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
+                    <span>
+                      Sobra compatível encontrada no estoque:{' '}
+                      <strong className="font-mono">
+                        {formatMeters(draftItemPreview.compatible[0].lengthMeters)}
+                      </strong>{' '}
+                      ({draftItemPreview.compatible[0].colorName})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleAddItem(draftItemPreview.compatible[0])}
+                    className="px-3 py-1.5 rounded-lg bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    {editingItemId
+                      ? 'Salvar Reutilizando Sobra'
+                      : 'Adicionar Reutilizando Sobra'}
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-1">
+                {editingItemId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEditItem}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cancelar Edição</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-submit-item-btn="true"
+                  onClick={() => handleAddItem()}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-white text-xs font-semibold cursor-pointer ${
+                    editingItemId
+                      ? 'bg-[#00A8E8] hover:bg-[#0093CC]'
+                      : 'bg-slate-900 hover:bg-slate-800'
+                  }`}
+                >
+                  {editingItemId ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Salvar Alterações do Item</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Adicionar Item ao Orçamento</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Added Items List */}
+            {items.length > 0 && (
+              <div className="divide-y divide-slate-100 border-t border-slate-100 pt-2">
+                {items.map((item, idx) => {
+                  const compatible = findCompatibleLeftovers(
+                    leftovers,
+                    {
+                      productId: item.productId,
+                      productName: item.productName,
+                      brandName: item.brandName,
+                      colorName: item.colorName,
+                    },
+                    usedLeftoverIds.filter((id) => id !== item.reusedLeftoverId)
+                  );
+                  return (
+                    <div
+                      key={item.id}
+                      data-quote-item-row={idx}
+                      className={`py-3.5 space-y-2 transition-colors ${
+                        editingItemId === item.id
+                          ? 'bg-cyan-50/50 border border-[#00A8E8]/40 rounded-xl px-3'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                            <span>
+                              {idx + 1}. {item.productName}{' '}
+                              <span className="font-mono text-xs font-medium text-slate-500">
+                                ({item.quantity}x)
+                              </span>
+                            </span>
+                            {editingItemId === item.id && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#00A8E8] text-white text-[10px] font-semibold">
+                                Em edição
+                              </span>
+                            )}
+                            {item.manualTotalCost !== null &&
+                              item.manualTotalCost !== undefined && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                                  Valor manual
+                                </span>
+                              )}
+                            {(item.isPremium ?? isPremiumPartnerBrand(item.brandName)) && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-50 border border-[#00A8E8]/35 text-[10px] font-semibold text-[#0077A8]">
+                                <Award className="w-2.5 h-2.5 text-[#00A8E8]" />
+                                Linha Premium
+                              </span>
+                            )}
+                            {item.isRawUnpainted && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                                Cru / Sem Pintura
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            {formatMeters(item.widthMeters)} ×{' '}
+                            {formatMeters(item.heightMeters)} ·{' '}
+                            {item.sheetCount ?? 1}{' '}
+                            {(item.sheetCount ?? 1) === 1 ? 'folha' : 'folhas'}
+                            {item.billedAreaM2 !== undefined
+                              ? ` (${formatAreaM2(item.billedAreaM2)})`
+                              : ''}{' '}
+                            · {item.colorName} · {item.glassTypeName}
+                            {item.floorLevel !== null && item.floorLevel !== undefined
+                              ? ` · ${formatFloorLevelLabel(item.floorLevel)}`
+                              : ''}
+                            {item.glassBrandName ? ` (${item.glassBrandName})` : ''}
+                            {item.brandName ? ` · ${item.brandName}` : ''}
+                            {(item.detailPhotos?.filter(Boolean).length ?? 0) > 0 &&
+                              ` · ${1 + (item.detailPhotos?.filter(Boolean).length ?? 0)} fotos`}
+                          </div>
+                          {item.glassCurtainConfig && (
+                            <div className="text-[11px] text-[#0077A8] font-medium mt-0.5 space-y-0.5">
+                              <div>
+                                {resolveGlassCurtainSummary(item.glassCurtainConfig)
+                                  .sides.map((s) => {
+                                    const est = formatEstimatedSheetDimensions(
+                                      s.widthMeters,
+                                      s.sheetCount,
+                                      item.heightMeters
+                                    );
+                                    return `${s.label}: ${formatMeters(s.widthMeters)} (${s.sheetCount} ${
+                                      s.sheetCount === 1 ? 'folha' : 'folhas'
+                                    } · est. ${est.dimensionsText})`;
+                                  })
+                                  .join(' · ')}
+                              </div>
+                            </div>
+                          )}
+                          {item.category === 'Cortina de Vidro' && (() => {
+                            const itemRec = evaluateCurtainGlassRecommendation({
+                              category: item.category,
+                              floorLevel: item.floorLevel,
+                              widthMeters: item.widthMeters,
+                              heightMeters: item.heightMeters,
+                              sheetCount: item.sheetCount,
+                              glassCurtainConfig: item.glassCurtainConfig,
+                              glassThicknessMm: item.glassThicknessMm,
+                              glassTypeName: item.glassTypeName,
+                            });
+                            if (itemRec.status !== 'warning') return null;
+                            return (
+                              <div className="mt-1.5">
+                                <CurtainGlassAlertBadge
+                                  audience="internal"
+                                  recommendation={itemRec}
+                                  compact
+                                />
+                              </div>
+                            );
+                          })()}
+                          <div className="text-xs font-mono text-slate-700 mt-1">
+                            {item.cutPlan.summaryText}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right mr-1">
+                            <div className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                              {formatCurrencyBRL(item.totalItemCost)}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                              Vidro {formatCurrencyBRL(item.glassCost)} · Kit{' '}
+                              {formatCurrencyBRL(
+                                item.kitCost ??
+                                  Math.max(0, item.totalItemCost - item.glassCost)
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            data-edit-item-btn={idx}
+                            onClick={() => handleStartEditItem(item)}
+                            aria-label={`Editar item ${item.productName}`}
+                            title="Editar medidas ou valor deste item"
+                            className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-[#00A8E8] hover:border-[#00A8E8] cursor-pointer"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveItem(item.id)}
+                            aria-label={`Remover item ${item.productName}`}
+                            title="Remover item"
+                            className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {item.reusedLeftoverId ? (
+                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-cyan-50 border border-cyan-200 text-xs text-cyan-900">
+                          <span>
+                            Reaproveitando sobra de{' '}
+                            <strong className="font-mono">
+                              {formatMeters(item.cutPlan.reusedLeftoverLength)}
+                            </strong>{' '}
+                            (economia de {formatCurrencyBRL(item.cutPlan.reusedLeftoverSavings)})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleReuseOnExistingItem(item.id, null)}
+                            className="text-xs font-semibold text-cyan-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Desfazer</span>
+                          </button>
+                        </div>
+                      ) : (
+                        compatible.length > 0 && (
+                          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                            <span>
+                              Sobra compatível em estoque:{' '}
+                              <strong className="font-mono">
+                                {formatMeters(compatible[0].lengthMeters)}
+                              </strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleToggleReuseOnExistingItem(item.id, compatible[0])
+                              }
+                              className="px-2.5 py-1 rounded-md bg-[#00A8E8] text-white text-xs font-semibold hover:bg-[#0093CC] cursor-pointer"
+                            >
+                              Reutilizar Sobra
+                            </button>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* 3. Garantias do Projeto (visíveis na proposta e PDF do cliente) */}
+          <section
+            data-warranties-editor="true"
+            className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#00A8E8]" />
+                  <span>3. Garantias do Projeto</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Exibidas para o cliente na proposta comercial e no PDF.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleAddWarranty}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-100 border border-[#00A8E8]/40 text-xs font-semibold text-[#0077A8] cursor-pointer self-start sm:self-auto"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Adicionar Garantia</span>
+              </button>
+            </div>
+
+            {warranties.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center">
+                Nenhuma garantia configurada. Clique em <strong>+ Adicionar Garantia</strong> para inserir itens como Pintura, Instalação, Vidro ou Acessórios.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {warranties.map((w, idx) => (
+                  <div
+                    key={w.id}
+                    data-warranty-row={idx}
+                    className="grid grid-cols-12 gap-2 items-end p-3 rounded-xl bg-slate-50/70 border border-slate-200"
+                  >
+                    <div className="col-span-12 sm:col-span-6">
+                      <label
+                        htmlFor={`warranty-title-${w.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
+                        Título da Garantia
+                      </label>
+                      <input
+                        id={`warranty-title-${w.id}`}
+                        type="text"
+                        value={w.title}
+                        onChange={(e) =>
+                          handleUpdateWarranty(w.id, { title: e.target.value })
+                        }
+                        placeholder="Ex: Vidro Temperado, Silicone, etc."
+                        className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                      />
+                    </div>
+
+                    <div className="col-span-5 sm:col-span-2">
+                      <label
+                        htmlFor={`warranty-duration-${w.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
+                        Duração
+                      </label>
+                      <input
+                        id={`warranty-duration-${w.id}`}
+                        type="text"
+                        inputMode="numeric"
+                        value={w.duration || ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/\D/g, '');
+                          handleUpdateWarranty(w.id, {
+                            duration: raw === '' ? 0 : Math.max(1, Number(raw)),
+                          });
+                        }}
+                        onBlur={() => {
+                          if (!w.duration || w.duration < 1) {
+                            handleUpdateWarranty(w.id, { duration: 1 });
+                          }
+                        }}
+                        className="w-full px-2.5 py-2 text-xs sm:text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                      />
+                    </div>
+
+                    <div className="col-span-5 sm:col-span-3">
+                      <label
+                        htmlFor={`warranty-unit-${w.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
+                        Unidade
+                      </label>
+                      <select
+                        id={`warranty-unit-${w.id}`}
+                        value={w.unit}
+                        onChange={(e) =>
+                          handleUpdateWarranty(w.id, {
+                            unit: e.target.value as WarrantyUnit,
+                          })
+                        }
+                        className="w-full px-2.5 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                      >
+                        <option value="Meses">Meses</option>
+                        <option value="Anos">Anos</option>
+                      </select>
+                    </div>
+
+                    <div className="col-span-2 sm:col-span-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveWarranty(w.id)}
+                        aria-label={`Remover garantia ${w.title || idx + 1}`}
+                        className="p-2 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="col-span-12">
+                      <label
+                        htmlFor={`warranty-desc-${w.id}`}
+                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                      >
+                        Descrição (opcional)
+                      </label>
+                      <input
+                        id={`warranty-desc-${w.id}`}
+                        type="text"
+                        value={w.description ?? ''}
+                        onChange={(e) =>
+                          handleUpdateWarranty(w.id, { description: e.target.value })
+                        }
+                        placeholder="Ex: Cobertura contra descascamento, infiltrações ou desgaste de roldanas"
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                      />
+                    </div>
+
+                    {w.title.trim() && (
+                      <div className="col-span-12 text-[11px] text-[#0077A8] font-medium">
+                        Exibição ao cliente: {w.title.trim()} —{' '}
+                        {formatWarrantyDuration(w.duration || 1, w.unit)}
+                        {w.description?.trim() ? ` · ${w.description.trim()}` : ''}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right Column: Painel Interno de Custos e Lucro (Oculto para o Cliente) */}
+        <aside className="xl:col-span-5 space-y-6">
+          <section
+            data-internal-cost-panel="true"
+            className="bg-[#111827] text-white rounded-xl p-5 space-y-5 border border-slate-800"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-white">
+                  Painel Interno de Custos e Lucro
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Visível apenas na edição — oculto no PDF e visão do cliente
+                </p>
+              </div>
+              <Calculator className="w-5 h-5 text-[#00A8E8]" />
+            </div>
+
+            {/* 1. Cálculo do Vidro (Regra Têmpera 5cm) */}
+            <div className="p-3.5 rounded-xl bg-slate-800/75 border border-slate-700/80 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-200">
+                  1. Cálculo do Vidro (Regra Têmpera 5cm)
+                </span>
+                <span
+                  data-glass-total-cost="true"
+                  className="font-mono text-sm font-bold text-[#00A8E8] tabular-nums"
+                >
+                  {formatCurrencyBRL(internalCosts.glassTotalCost ?? 0)}
+                </span>
+              </div>
+
+              {items.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  Adicione itens ao orçamento para calcular a área cobrada em múltiplos de 5 cm.
+                </p>
+              ) : (
+                <div className="space-y-1.5 text-[11px] text-slate-300">
+                  {items.map((item) => {
+                    const metrics = calculateTemperedGlassMetrics({
+                      widthMeters: item.widthMeters,
+                      heightMeters: item.heightMeters,
+                      sheetCount: item.sheetCount,
+                      quantity: item.quantity,
+                      glassPricePerM2: item.glassPricePerM2,
+                      glassCurtainConfig: item.glassCurtainConfig,
+                    });
+                    return (
+                      <div
+                        key={`glass-breakdown-${item.id}`}
+                        className="flex flex-col gap-1 bg-slate-900/60 px-2.5 py-2 rounded-lg min-w-0"
+                      >
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <span className="font-medium text-slate-200 truncate">
+                            {item.productName}
+                          </span>
+                          <span className="font-mono text-slate-200 tabular-nums shrink-0">
+                            {formatCurrencyBRL(item.glassPricePerM2)}/m² ={' '}
+                            {formatCurrencyBRL(item.glassCost)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-300">
+                          {metrics.sideBreakdowns.map((sb, sIdx) => (
+                            <span key={sb.sideKey} className="whitespace-nowrap">
+                              {sIdx > 0 ? '+ ' : ''}
+                              {metrics.sideBreakdowns.length > 1 ? `${sb.label}: ` : ''}
+                              <span className="font-mono text-white">
+                                {sb.sheetCount}× ({formatMeters(sb.billedSheetWidthMeters)} ×{' '}
+                                {formatMeters(sb.billedSheetHeightMeters)})
+                              </span>
+                            </span>
+                          ))}
+                          {item.quantity > 1 && <span>({item.quantity} un.)</span>}
+                          <span>·</span>
+                          <strong className="font-mono text-cyan-300 whitespace-nowrap">
+                            {formatAreaM2(metrics.totalBilledAreaM2)}
+                          </strong>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div className="flex items-center justify-between pt-1 text-slate-300">
+                    <span>m² total cobrado:</span>
+                    <span
+                      data-total-billed-m2="true"
+                      className="font-mono font-semibold text-white tabular-nums"
+                    >
+                      {formatAreaM2(internalCosts.totalBilledAreaM2 ?? 0)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Custo Exato do Kit (Varas 3m / 6m) */}
+            <div className="p-3.5 rounded-xl bg-slate-800/75 border border-slate-700/80 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-200">
+                  2. Custo do Kit (Varas 3m / 6m)
+                </span>
+                <span
+                  data-kit-total-cost="true"
+                  className="font-mono text-sm font-bold text-[#00A8E8] tabular-nums"
+                >
+                  {formatCurrencyBRL(internalCosts.kitTotalCost ?? 0)}
+                </span>
+              </div>
+              {items.length > 0 && (
+                <div className="space-y-1 text-[11px] text-slate-400">
+                  {items.map((item) => {
+                    const kit =
+                      item.kitCost ??
+                      Math.max(0, item.totalItemCost - item.glassCost);
+                    return (
+                      <div
+                        key={`kit-breakdown-${item.id}`}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate">
+                          {item.productName} ({item.cutPlan.summaryText})
+                        </span>
+                        <span className="font-mono text-slate-200 tabular-nums shrink-0">
+                          {formatCurrencyBRL(kit)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 3. Mão de Obra / Instalação / Insumos (R$) */}
+            <div className="p-3.5 rounded-xl bg-slate-800/75 border border-slate-700/80 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="labor-installation-cost"
+                  className="text-xs font-semibold text-slate-200"
+                >
+                  3. Mão de Obra / Instalação / Insumos (R$)
+                </label>
+                <span className="text-[10px] text-slate-400">Separado do lucro</span>
+              </div>
+              <input
+                id="labor-installation-cost"
+                type="text"
+                inputMode="decimal"
+                value={laborInstallationInput}
+                onChange={(e) =>
+                  setLaborInstallationInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                }
+                placeholder="0,00"
+                aria-label="Mão de Obra / Instalação / Insumos (R$)"
+                className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+              />
+            </div>
+
+            {hasRawUnpaintedKit && (
+              <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="outsourced-painting-cost"
+                    className="text-xs font-semibold text-amber-200 flex items-center gap-1.5"
+                  >
+                    <Paintbrush className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Custo da Pintura Terceirizada (R$)</span>
+                  </label>
+                  <span className="text-[10px] font-medium text-amber-300/90">
+                    Opcional
+                  </span>
+                </div>
+                <input
+                  id="outsourced-painting-cost"
+                  type="text"
+                  inputMode="decimal"
+                  value={outsourcedPaintingInput}
+                  onChange={(e) =>
+                    setOutsourcedPaintingInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                  }
+                  placeholder="0,00"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-amber-500/40 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-amber-400"
+                />
+                <p className="text-[11px] text-slate-300">
+                  Kit selecionado marcado como <strong>Cru / Sem Pintura</strong>. Valor somado ao custo interno para abater do lucro líquido.
+                </p>
+              </div>
+            )}
+
+            {/* Despesas Operacionais Extras (ART, Ajudante, Combustível, % Perdas) */}
+            <div className="rounded-xl bg-slate-800/50 border border-slate-700/80 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowExtraExpenses((prev) => !prev)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+              >
+                <span>
+                  Despesas extras opcionais (ART, Ajudante, Combustível, Perdas)
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-mono text-[#00A8E8] shrink-0">
+                  <span>
+                    {formatCurrencyBRL(
+                      internalCosts.insumosCost +
+                        internalCosts.fuelCost +
+                        internalCosts.helperTotalCost +
+                        internalCosts.artCost
+                    )}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform ${
+                      showExtraExpenses ? 'rotate-180' : ''
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {showExtraExpenses && (
+                <div className="p-3.5 pt-2 border-t border-slate-700/80 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">
+                      Valores zerados por padrão para não somar duas vezes com Mão de Obra.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInsumosPercentInput(String(settings.insumosPercent).replace('.', ','));
+                        setFuelCostInput(String(settings.fuelCost).replace('.', ','));
+                        setHelperDailyCountInput('1');
+                        setHelperDailyRateInput(String(settings.helperDailyRate).replace('.', ','));
+                      }}
+                      className="text-[11px] font-semibold text-[#00A8E8] hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      Aplicar padrão da empresa
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block text-slate-300 mb-1">
+                        Insumos / Perdas (%)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0,0"
+                        value={insumosPercentInput}
+                        onChange={(e) =>
+                          setInsumosPercentInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                        }
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-300 mb-1">
+                        Combustível (R$)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0,00"
+                        value={fuelCostInput}
+                        onChange={(e) =>
+                          setFuelCostInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                        }
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-300 mb-1">
+                        Diárias Ajudante (Qtd)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0"
+                        value={helperDailyCountInput}
+                        onChange={(e) =>
+                          setHelperDailyCountInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                        }
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-300 mb-1">
+                        Valor Diária (R$)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0,00"
+                        value={helperDailyRateInput}
+                        onChange={(e) =>
+                          setHelperDailyRateInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                        }
+                        className="w-full px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-800/70 border border-slate-700 cursor-pointer">
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={includeArt}
+                        onChange={(e) => setIncludeArt(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-500 text-[#00A8E8]"
+                      />
+                      <div>
+                        <div className="text-xs font-semibold text-white">
+                          Incluir ART nesta obra?
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          Abatido apenas do custo interno
+                        </div>
+                      </div>
+                    </div>
+                    <span className="font-mono text-xs font-semibold text-[#00A8E8] tabular-nums">
+                      {formatCurrencyBRL(settings.artCost)}
+                    </span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Custo Total da Obra */}
+            <div className="space-y-1.5 text-xs border-t border-slate-800 pt-3">
+              <div className="flex justify-between text-slate-300">
+                <span>Custo do Vidro</span>
+                <span className="font-mono tabular-nums">
+                  {formatCurrencyBRL(internalCosts.glassTotalCost ?? 0)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-300">
+                <span>Custo do Kit</span>
+                <span className="font-mono tabular-nums">
+                  {formatCurrencyBRL(internalCosts.kitTotalCost ?? 0)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-300">
+                <span>Mão de Obra / Instalação / Insumos</span>
+                <span className="font-mono tabular-nums">
+                  {formatCurrencyBRL(internalCosts.laborInstallationCost ?? 0)}
+                </span>
+              </div>
+              {internalCosts.insumosCost +
+                internalCosts.fuelCost +
+                internalCosts.helperTotalCost +
+                internalCosts.artCost >
+                0 && (
+                <div className="flex justify-between text-slate-300">
+                  <span>Despesas Extras (ART / Ajudante / Comb. / Perdas)</span>
+                  <span className="font-mono tabular-nums">
+                    {formatCurrencyBRL(
+                      internalCosts.insumosCost +
+                        internalCosts.fuelCost +
+                        internalCosts.helperTotalCost +
+                        internalCosts.artCost
+                    )}
+                  </span>
+                </div>
+              )}
+              {(internalCosts.outsourcedPaintingCost ?? 0) > 0 && (
+                <div className="flex justify-between text-amber-200">
+                  <span>Pintura Terceirizada</span>
+                  <span className="font-mono tabular-nums">
+                    {formatCurrencyBRL(internalCosts.outsourcedPaintingCost ?? 0)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between text-sm font-bold text-white pt-2 border-t border-slate-800">
+                <span>Custo Total da Obra</span>
+                <span
+                  data-total-internal-cost="true"
+                  className="font-mono tabular-nums"
+                >
+                  {formatCurrencyBRL(internalCosts.totalInternalCost)}
+                </span>
+              </div>
+            </div>
+
+            {/* 4. Simulador de Lucro Líquido (% ↔ R$) */}
+            <div className="p-4 rounded-xl bg-slate-800/90 border border-slate-700 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white">
+                  Simulador de Lucro Líquido
+                </span>
+                <div
+                  role="group"
+                  aria-label="Modo do simulador de lucro"
+                  className="inline-flex p-0.5 rounded-lg bg-slate-900 border border-slate-700 self-start sm:self-auto"
+                >
+                  <button
+                    type="button"
+                    data-profit-mode="percent"
+                    onClick={() => handleSwitchProfitMode('percent')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                      profitMode === 'percent'
+                        ? 'bg-[#00A8E8] text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Porcentagem (%)
+                  </button>
+                  <button
+                    type="button"
+                    data-profit-mode="fixed"
+                    onClick={() => handleSwitchProfitMode('fixed')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                      profitMode === 'fixed'
+                        ? 'bg-[#00A8E8] text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Valor Fixo (R$)
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <div className="flex-1">
+                  <label
+                    htmlFor="profit-simulator-input"
+                    className="sr-only"
+                  >
+                    {profitMode === 'percent'
+                      ? 'Lucro líquido em porcentagem (%)'
+                      : 'Lucro líquido em reais (R$)'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="profit-simulator-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={
+                        profitMode === 'percent' ? profitPercentInput : profitFixedInput
+                      }
+                      onChange={(e) => {
+                        const cleaned = e.target.value.replace(/[^0-9.,]/g, '');
+                        if (profitMode === 'percent') {
+                          setProfitPercentInput(cleaned);
+                        } else {
+                          setProfitFixedInput(cleaned);
+                        }
+                      }}
+                      placeholder="0,00"
+                      className="w-full px-3 py-2 pr-10 rounded-lg bg-slate-900 border border-slate-600 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                    />
+                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono font-semibold text-slate-400">
+                      {profitMode === 'percent' ? '%' : 'R$'}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  data-profit-equivalent="true"
+                  className="px-3 py-2 rounded-lg bg-slate-900/90 border border-slate-700 text-xs font-mono text-emerald-300 whitespace-nowrap tabular-nums"
+                >
+                  {profitMode === 'percent'
+                    ? `= ${formatCurrencyBRL(pricing.netProfitAtCashPrice)}`
+                    : `= ${internalCosts.profitMarginPercent.toFixed(2).replace('.', ',')}%`}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-700">
+                <div>
+                  <div className="text-[11px] text-slate-400">
+                    Preço Final da Proposta (Pix)
+                  </div>
+                  <div
+                    data-final-proposal-price="true"
+                    className="font-mono text-xl font-bold text-[#00A8E8] tabular-nums"
+                  >
+                    {formatCurrencyBRL(pricing.cashPricePix)}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[11px] text-slate-400">Lucro Líquido</div>
+                  <div
+                    data-net-profit-value="true"
+                    className="font-mono text-xl font-bold text-emerald-400 tabular-nums"
+                  >
+                    {formatCurrencyBRL(pricing.netProfitAtCashPrice)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Calculadora Reversa de Desconto */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              Calculadora Reversa de Desconto
+            </h3>
+            <p className="text-xs text-slate-500">
+              Se eu fechar por R$ X, qual será meu lucro líquido real após custos e taxa InfinitePay?
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Valor Fechado (R$)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={reverseTargetPrice}
+                  onChange={(e) =>
+                    setReverseTargetPrice(e.target.value.replace(/[^0-9.,]/g, ''))
+                  }
+                  placeholder="Ex: 5500,00"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Forma de Pagamento
+                </label>
+                <select
+                  value={reverseMethod}
+                  onChange={(e) => setReverseMethod(e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="pix">Pix à vista (0%)</option>
+                  <option value="debit">
+                    Débito ({settings.infinitePayRates.debit}%)
+                  </option>
+                  <option value="1x">
+                    Crédito 1x ({settings.infinitePayRates.credit1x}%)
+                  </option>
+                  {Array.from({ length: 11 }, (_, idx) => idx + 2).map((n) => (
+                    <option key={n} value={`${n}x`}>
+                      Crédito {n}x ({settings.infinitePayRates.installments[n]}%)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {parseDecimalInput(reverseTargetPrice) > 0 && (
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-3 gap-2 text-xs">
+                <div>
+                  <div className="text-slate-500">Líquido Recebido</div>
+                  <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                    {formatCurrencyBRL(reverseAnalysis.netReceived)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Lucro Líquido</div>
+                  <div
+                    className={`font-mono font-bold tabular-nums mt-0.5 ${
+                      reverseAnalysis.realNetProfit >= 0
+                        ? 'text-emerald-700'
+                        : 'text-rose-600'
+                    }`}
+                  >
+                    {formatCurrencyBRL(reverseAnalysis.realNetProfit)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500">Margem Real</div>
+                  <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                    {reverseAnalysis.realMarginPercent.toFixed(1)}%
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Tabela InfinitePay (2x a 12x preservando lucro) */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                Parcelamento InfinitePay (Lucro Preservado)
+              </h3>
+              <span className="text-[11px] font-mono text-slate-500">
+                Débito: {formatCurrencyBRL(pricing.debitPrice)}
+              </span>
+            </div>
+
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-lg">
+              {pricing.installments.map((opt) => (
+                <div
+                  key={opt.installments}
+                  className="px-3 py-2 flex items-center justify-between text-xs"
+                >
+                  <span className="font-medium text-slate-700 tabular-nums">
+                    {opt.installments}x{' '}
+                    <span className="text-slate-400 font-mono">
+                      (taxa {opt.feePercent}%)
+                    </span>
+                  </span>
+                  <div className="text-right font-mono tabular-nums">
+                    <span className="font-semibold text-slate-900">
+                      {formatCurrencyBRL(opt.installmentValue)}
+                    </span>
+                    <span className="text-slate-400 ml-2">
+                      ({formatCurrencyBRL(opt.totalPrice)})
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      {/* Modal Resumo Técnico Interno para WhatsApp */}
+      {showInternalTextModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="internal-summary-title"
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3
+                id="internal-summary-title"
+                className="font-display text-base font-bold text-slate-900"
+              >
+                Resumo Técnico Interno — WhatsApp Equipe ({settings.whatsappTeam})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowInternalTextModal(false)}
+                className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+
+            <pre className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-slate-800 whitespace-pre-wrap max-h-80 overflow-y-auto">
+              {buildInternalSummaryText(currentSnapshotQuote, settings)}
+            </pre>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(
+                    buildInternalSummaryText(currentSnapshotQuote, settings)
+                  );
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:border-[#00A8E8] cursor-pointer"
+              >
+                Copiar Texto
+              </button>
+              <a
+                href={buildInternalSummaryWhatsAppUrl(currentSnapshotQuote, settings)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Abrir WhatsApp da Equipe</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

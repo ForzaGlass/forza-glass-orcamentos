@@ -5,9 +5,38 @@ import type {
   GlassType,
   LeftoverStockItem,
   PartnerBrand,
+  ProjectWarrantyItem,
   Quote,
 } from '../types/forza';
 import { calculateBarCutPlan, calculateItemFinancials, calculateQuoteFinancials } from '../utils/calculations';
+
+export const DEFAULT_PROJECT_WARRANTIES: ProjectWarrantyItem[] = [
+  {
+    id: 'war-pintura',
+    title: 'Pintura / Anodização',
+    duration: 12,
+    unit: 'Anos',
+    description: '',
+  },
+  {
+    id: 'war-instalacao',
+    title: 'Instalação e Vedação',
+    duration: 1,
+    unit: 'Anos',
+    description: '',
+  },
+  {
+    id: 'war-acessorios',
+    title: 'Acessórios / Roldanas',
+    duration: 2,
+    unit: 'Anos',
+    description: '',
+  },
+];
+
+export function createDefaultWarranties(): ProjectWarrantyItem[] {
+  return DEFAULT_PROJECT_WARRANTIES.map((w) => ({ ...w }));
+}
 
 export const DEFAULT_INSTITUTIONAL_STORY =
   'Fundada em 2015 como Serralheria Pai e Filho, evoluímos para a Forza Glass unindo o compromisso familiar de quem acompanha cada obra de perto com acabamento técnico de alto padrão, precisão em vidros temperados e parceria exclusiva com as marcas líderes do mercado.';
@@ -215,6 +244,18 @@ export const DEFAULT_LEFTOVERS: LeftoverStockItem[] = [
 ];
 
 function buildSampleQuotes(): Quote[] {
+  const curtainConfig1 = {
+    layout: 'l_shape' as const,
+    lateralSide: 'left' as const,
+    stackingPoint: 'left' as const,
+    frontWidthMeters: 4.5,
+    frontSheetCount: 7,
+    leftWidthMeters: 2.0,
+    leftSheetCount: 3,
+    rightWidthMeters: 0,
+    rightSheetCount: 1,
+    heightMeters: 2.35,
+  };
   const cutPlan1 = calculateBarCutPlan({
     widthMeters: 6.5,
     allow3m: true,
@@ -225,10 +266,12 @@ function buildSampleQuotes(): Quote[] {
   const fin1 = calculateItemFinancials({
     widthMeters: 6.5,
     heightMeters: 2.35,
+    sheetCount: 10,
     quantity: 1,
     glassPricePerM2: 295,
     extraMaterialCost: 0,
     cutPlan: cutPlan1,
+    glassCurtainConfig: curtainConfig1,
   });
   const item1 = {
     id: 'q1-item-1',
@@ -250,6 +293,17 @@ function buildSampleQuotes(): Quote[] {
     glassPricePerM2: 295,
     widthMeters: 6.5,
     heightMeters: 2.35,
+    sheetCount: 10,
+    billedSheetWidthMeters: fin1.glassMetrics.billedSheetWidthMeters,
+    billedSheetHeightMeters: fin1.glassMetrics.billedSheetHeightMeters,
+    billedAreaM2: fin1.glassMetrics.totalBilledAreaM2,
+    glassAreaM2: fin1.glassMetrics.totalBilledAreaM2,
+    curtainShape: 'L' as const,
+    curtainSegments: [
+      { label: 'Lateral Esquerda', widthMeters: 2.0, glassCount: 3 },
+      { label: 'Frontal', widthMeters: 4.5, glassCount: 7 },
+    ],
+    glassCurtainConfig: curtainConfig1,
     quantity: 1,
     allow3m: true,
     cost3m: 265,
@@ -260,6 +314,7 @@ function buildSampleQuotes(): Quote[] {
     reusedLeftoverId: null,
     cutPlan: cutPlan1,
     glassCost: fin1.glassCost,
+    kitCost: fin1.kitCost,
     totalItemCost: fin1.totalItemCost,
   };
   const q1Calc = calculateQuoteFinancials({
@@ -407,6 +462,7 @@ function buildSampleQuotes(): Quote[] {
       validUntil: '2026-12-11',
       notes: 'Varanda gourmet frente mar. Necessária ART de envidraçamento de sacada para condomínio.',
       items: [item1],
+      warranties: createDefaultWarranties(),
       internalCosts: q1Calc.internalCosts,
       pricing: q1Calc.pricing,
       stockCommitted: false,
@@ -428,6 +484,7 @@ function buildSampleQuotes(): Quote[] {
       validUntil: '2026-12-12',
       notes: 'Medição fina de 2 suítes após conclusão do revestimento.',
       items: [item2],
+      warranties: createDefaultWarranties(),
       internalCosts: q2Calc.internalCosts,
       pricing: q2Calc.pricing,
       stockCommitted: false,
@@ -449,6 +506,7 @@ function buildSampleQuotes(): Quote[] {
       validUntil: '2026-12-09',
       notes: 'Porta de acesso social com vidro fumê 8mm.',
       items: [item3],
+      warranties: createDefaultWarranties(),
       internalCosts: q3Calc.internalCosts,
       pricing: q3Calc.pricing,
       stockCommitted: false,

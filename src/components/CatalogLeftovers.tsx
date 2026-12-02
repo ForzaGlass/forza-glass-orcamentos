@@ -306,7 +306,7 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
             Catálogo & Estoque de Sobras
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Produtos, marcas parceiras, tabela de vidros/cores e reaproveitamento de barras.
+            Produtos, marcas parceiras, tabela de vidros/cores e reaproveitamento de varas.
           </p>
         </div>
 
@@ -580,7 +580,7 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                       onChange={(e) => setProdAllow3m(e.target.checked)}
                       className="rounded border-slate-300 text-[#00A8E8]"
                     />
-                    <span>Barra de 3 metros</span>
+                    <span>Vara de 3 metros</span>
                   </label>
                   <input
                     type="number"
@@ -590,7 +590,7 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                     value={prodCost3m}
                     onChange={(e) => setProdCost3m(e.target.value)}
                     placeholder="Custo R$"
-                    aria-label="Custo da barra de 3 metros"
+                    aria-label="Custo da vara de 3 metros"
                     className="w-full px-2.5 py-1.5 text-sm font-mono border border-slate-200 rounded-md disabled:bg-slate-50"
                   />
                 </div>
@@ -603,7 +603,7 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                       onChange={(e) => setProdAllow6m(e.target.checked)}
                       className="rounded border-slate-300 text-[#00A8E8]"
                     />
-                    <span>Barra de 6 metros</span>
+                    <span>Vara de 6 metros</span>
                   </label>
                   <input
                     type="number"
@@ -613,7 +613,7 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                     value={prodCost6m}
                     onChange={(e) => setProdCost6m(e.target.value)}
                     placeholder="Custo R$"
-                    aria-label="Custo da barra de 6 metros"
+                    aria-label="Custo da vara de 6 metros"
                     className="w-full px-2.5 py-1.5 text-sm font-mono border border-slate-200 rounded-md disabled:bg-slate-50"
                   />
                 </div>
@@ -1231,7 +1231,7 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                   Retalhos Disponíveis para Reaproveitamento
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Sobras de obras fechadas entram aqui automaticamente e abatem o custo de barras novas.
+                  Sobras de obras fechadas entram aqui automaticamente e abatem o custo de varas novas.
                 </p>
               </div>
               <span className="text-xs font-mono text-slate-600 tabular-nums">

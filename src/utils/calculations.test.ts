@@ -1,14 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCurtainSegmentsFromConfig,
+  buildGlassCurtainConfigFromItem,
+  buildGlassCurtainConfigFromShapeSegments,
   calculateBarCutPlan,
+  calculateItemFinancials,
   calculateQuoteFinancials,
   calculateReverseDiscount,
+  calculateTemperedGlassMetrics,
+  computeGlassCurtainOpenCounts,
+  evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
+  formatEstimatedSheetDimensions,
+  formatFloorLevelLabel,
+  formatKitVarasLabel,
+  formatWarrantyDuration,
   isPremiumPartnerBrand,
+  mergeEssentialFinishColors,
+  parseDecimalInput,
   parseTechnicalBullets,
+  resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
+  roundUpTo5Cm,
   validateCpfOrCnpj,
 } from './calculations';
 import {
@@ -19,6 +34,7 @@ import {
 import { filterCatalogProducts, filterGlassTypes } from './search';
 import type {
   CatalogProduct,
+  FinishColor,
   GlassType,
   InfinitePayRates,
   LeftoverStockItem,
@@ -450,4 +466,497 @@ test('extractProjectUrlFromSupabaseJwt resolves exact project API endpoint from 
   assert.equal(extractProjectUrlFromSupabaseJwt('not-a-jwt'), null);
 });
 
+test('roundUpTo5Cm applies standard 5cm tempered glass rounding up without floating-point drift', () => {
+  assert.equal(roundUpTo5Cm(0), 0);
+  assert.equal(roundUpTo5Cm(0.15), 0.15);
+  assert.equal(roundUpTo5Cm(0.64), 0.65);
+  assert.equal(roundUpTo5Cm(2.2), 2.2);
+  assert.equal(roundUpTo5Cm(2.21), 2.25);
+});
+
+test('calculateTemperedGlassMetrics computes individual sheet rounding, total billed m² and exact glass cost', () => {
+  // 3.20m / 5 sheets = 0.64m -> rounds up to 0.65m; height 2.20m -> 2.20m
+  // 0.65 * 2.20 = 1.43 m² per sheet * 5 sheets = 7.15 m² * R$ 245,00 = R$ 1.751,75
+  const metrics = calculateTemperedGlassMetrics({
+    widthMeters: 3.2,
+    heightMeters: 2.2,
+    sheetCount: 5,
+    quantity: 1,
+    glassPricePerM2: 245,
+  });
+
+  assert.equal(metrics.rawSheetWidthMeters, 0.64);
+  assert.equal(metrics.billedSheetWidthMeters, 0.65);
+  assert.equal(metrics.billedSheetHeightMeters, 2.2);
+  assert.equal(metrics.singleSheetAreaM2, 1.43);
+  assert.equal(metrics.totalBilledAreaM2, 7.15);
+  assert.equal(metrics.glassCost, 1751.75);
+});
+
+test('calculateQuoteFinancials sums Glass + Kit + Labor and calculates Final Price = Total Cost + Profit in % and fixed R$ modes', () => {
+  const item: QuoteItem = {
+    id: 'i-temper',
+    isCustom: false,
+    productId: 'p1',
+    productName: 'Cortina de Vidro',
+    category: 'Cortina de Vidro',
+    brandId: 'b1',
+    brandName: 'Olgacolor',
+    brandLogoUrl: '',
+    brandCertificationSeal: '',
+    photoUrl: '',
+    technicalDifferentials: '',
+    colorName: 'Preto Fosco',
+    glassTypeId: 'g1',
+    glassTypeName: 'Temperado 8mm',
+    glassPricePerM2: 245,
+    widthMeters: 3.2,
+    heightMeters: 2.2,
+    sheetCount: 5,
+    billedSheetWidthMeters: 0.65,
+    billedSheetHeightMeters: 2.2,
+    billedAreaM2: 7.15,
+    quantity: 1,
+    allow3m: true,
+    cost3m: 265,
+    allow6m: true,
+    cost6m: 490,
+    extraMaterialCost: 0,
+    reusedLeftoverId: null,
+    cutPlan: calculateBarCutPlan({
+      widthMeters: 3.2,
+      allow3m: true,
+      cost3m: 265,
+      allow6m: true,
+      cost6m: 490,
+    }),
+    glassCost: 1751.75,
+    kitCost: 490,
+    totalItemCost: 2241.75,
+  };
+
+  // Percent mode: 1751.75 + 490 + 500 = 2741.75 total cost; 25% profit -> 685.44; final = 3427.19
+  const percentRes = calculateQuoteFinancials({
+    items: [item],
+    laborInstallationCost: 500,
+    profitMode: 'percent',
+    profitMarginPercent: 25,
+    infinitePayRates: defaultRates,
+  });
+
+  assert.equal(percentRes.internalCosts.glassTotalCost, 1751.75);
+  assert.equal(percentRes.internalCosts.kitTotalCost, 490);
+  assert.equal(percentRes.internalCosts.laborInstallationCost, 500);
+  assert.equal(percentRes.internalCosts.totalBilledAreaM2, 7.15);
+  assert.equal(percentRes.internalCosts.totalInternalCost, 2741.75);
+  assert.equal(percentRes.pricing.netProfitAtCashPrice, 685.44);
+  assert.equal(percentRes.pricing.cashPricePix, 3427.19);
+
+  // Fixed R$ mode: fixed profit = 1000 -> final = 3741.75; equivalent % = 36.47%
+  const fixedRes = calculateQuoteFinancials({
+    items: [item],
+    laborInstallationCost: 500,
+    profitMode: 'fixed',
+    profitMarginPercent: 25,
+    profitFixedValue: 1000,
+    infinitePayRates: defaultRates,
+  });
+
+  assert.equal(fixedRes.pricing.netProfitAtCashPrice, 1000);
+  assert.equal(fixedRes.pricing.cashPricePix, 3741.75);
+  assert.equal(fixedRes.internalCosts.profitMarginPercent, 36.47);
+});
+
+test('formatWarrantyDuration formats singular and plural Meses and Anos correctly', () => {
+  assert.equal(formatWarrantyDuration(12, 'Anos'), '12 Anos');
+  assert.equal(formatWarrantyDuration(1, 'Anos'), '1 Ano');
+  assert.equal(formatWarrantyDuration(1, 'Meses'), '1 Mês');
+  assert.equal(formatWarrantyDuration(6, 'Meses'), '6 Meses');
+});
+
+test('resolveGlassCurtainSummary handles Reta, Em L, and Em U with per-side 5cm rounding and linear bar sum', () => {
+  // Em L (Lateral Esquerda: 1.40m / 2 = 0.70m -> 0.70m; Frontal: 3.80m / 6 = 0.6333 -> 0.65m; height 2.20m)
+  const lConfig = {
+    layout: 'l_shape' as const,
+    lateralSide: 'left' as const,
+    stackingPoint: 'left' as const,
+    frontWidthMeters: 3.8,
+    frontSheetCount: 6,
+    leftWidthMeters: 1.4,
+    leftSheetCount: 2,
+    rightWidthMeters: 1.4,
+    rightSheetCount: 2,
+    heightMeters: 2.2,
+  };
+  const lSummary = resolveGlassCurtainSummary(lConfig);
+  assert.equal(lSummary.totalLinearWidthMeters, 5.2);
+  assert.equal(lSummary.totalSheetCount, 8);
+  assert.equal(lSummary.sides.length, 2);
+  // Left: 0.70 * 2.20 = 1.54 * 2 = 3.08; Front: 0.65 * 2.20 = 1.43 * 6 = 8.58 -> 11.66 m2
+  assert.equal(lSummary.sides[0].billedAreaM2, 3.08);
+  assert.equal(lSummary.sides[1].billedAreaM2, 8.58);
+  assert.equal(lSummary.totalSingleUnitAreaM2, 11.66);
+
+  // Em U: Left 1.40m (2 fls) + Front 3.80m (6 fls) + Right 1.40m (2 fls) = 6.60m linear, 10 sheets
+  const uConfig = {
+    ...lConfig,
+    layout: 'u_shape' as const,
+    stackingPoint: 'both' as const,
+  };
+  const uSummary = resolveGlassCurtainSummary(uConfig);
+  assert.equal(uSummary.totalLinearWidthMeters, 6.6);
+  assert.equal(uSummary.totalSheetCount, 10);
+  assert.equal(uSummary.sides.length, 3);
+  assert.equal(uSummary.totalSingleUnitAreaM2, 14.74);
+
+  const uBars = calculateBarCutPlan({
+    widthMeters: uSummary.totalLinearWidthMeters,
+    allow3m: true,
+    cost3m: 265,
+    allow6m: true,
+    cost6m: 490,
+  });
+  assert.equal(uBars.bars6mCount, 1);
+  assert.equal(uBars.bars3mCount, 1);
+  assert.equal(uBars.newBarsCost, 755);
+
+  const uFinancials = calculateItemFinancials({
+    widthMeters: uSummary.totalLinearWidthMeters,
+    heightMeters: 2.2,
+    sheetCount: uSummary.totalSheetCount,
+    quantity: 1,
+    glassPricePerM2: 200,
+    extraMaterialCost: 0,
+    cutPlan: uBars,
+    glassCurtainConfig: uConfig,
+  });
+  assert.equal(uFinancials.glassMetrics.totalBilledAreaM2, 14.74);
+  assert.equal(uFinancials.glassCost, 2948);
+  assert.equal(uFinancials.kitCost, 755);
+  assert.equal(uFinancials.totalItemCost, 3703);
+
+  // Reta: only front side counts even if left/right state holds old values
+  const straightSummary = resolveGlassCurtainSummary({
+    ...lConfig,
+    layout: 'straight',
+  });
+  assert.equal(straightSummary.totalLinearWidthMeters, 3.8);
+  assert.equal(straightSummary.totalSheetCount, 6);
+  assert.equal(straightSummary.sides.length, 1);
+  assert.equal(straightSummary.totalSingleUnitAreaM2, 8.58);
+});
+
+test('computeGlassCurtainOpenCounts positions 2-3 open 90-degree sheets at left, right, or both ends', () => {
+  const base = {
+    layout: 'u_shape' as const,
+    lateralSide: 'left' as const,
+    stackingPoint: 'both' as const,
+    frontWidthMeters: 3.8,
+    frontSheetCount: 6,
+    leftWidthMeters: 1.4,
+    leftSheetCount: 2,
+    rightWidthMeters: 2.4,
+    rightSheetCount: 5,
+    heightMeters: 2.2,
+  };
+
+  assert.deepEqual(computeGlassCurtainOpenCounts(base, false), {
+    leftSideOpen: 0,
+    frontLeftOpen: 0,
+    frontRightOpen: 0,
+    rightSideOpen: 0,
+  });
+
+  assert.deepEqual(computeGlassCurtainOpenCounts(base, true), {
+    leftSideOpen: 2,
+    frontLeftOpen: 0,
+    frontRightOpen: 0,
+    rightSideOpen: 3,
+  });
+
+  assert.deepEqual(
+    computeGlassCurtainOpenCounts(
+      { ...base, layout: 'straight', stackingPoint: 'left' },
+      true
+    ),
+    {
+      leftSideOpen: 0,
+      frontLeftOpen: 3,
+      frontRightOpen: 0,
+      rightSideOpen: 0,
+    }
+  );
+
+  assert.deepEqual(
+    computeGlassCurtainOpenCounts(
+      { ...base, layout: 'l_shape', lateralSide: 'right', stackingPoint: 'both' },
+      true
+    ),
+    {
+      leftSideOpen: 0,
+      frontLeftOpen: 3,
+      frontRightOpen: 0,
+      rightSideOpen: 3,
+    }
+  );
+});
+
+test('parseDecimalInput parses both comma and dot decimal inputs cleanly', () => {
+  assert.equal(parseDecimalInput('3,00'), 3);
+  assert.equal(parseDecimalInput('3.00'), 3);
+  assert.equal(parseDecimalInput('2,25'), 2.25);
+  assert.equal(parseDecimalInput('1.250,50'), 1250.5);
+  assert.equal(parseDecimalInput(''), 0);
+  assert.equal(parseDecimalInput('abc'), 0);
+});
+
+test('formatKitVarasLabel and calculateBarCutPlan use vara terminology instead of barra', () => {
+  const plan3m = calculateBarCutPlan({
+    widthMeters: 3.0,
+    allow3m: true,
+    cost3m: 230,
+    allow6m: true,
+    cost6m: 420,
+  });
+  assert.equal(formatKitVarasLabel(plan3m, 1), '1x vara 3m');
+  assert.equal(plan3m.summaryText, '1x vara 3m');
+  assert.equal(plan3m.summaryText.includes('barra'), false);
+
+  const plan650 = calculateBarCutPlan({
+    widthMeters: 6.5,
+    allow3m: true,
+    cost3m: 230,
+    allow6m: true,
+    cost6m: 420,
+  });
+  assert.equal(formatKitVarasLabel(plan650, 1), '1x vara 6m + 1x vara 3m');
+  assert.equal(plan650.summaryText.includes('vara'), true);
+  assert.equal(plan650.summaryText.includes('barra'), false);
+});
+
+test('buildGlassCurtainConfigFromItem only returns 3D config for Cortina de Vidro and converts CurtainShape/segments accurately', () => {
+  assert.equal(
+    buildGlassCurtainConfigFromItem({
+      category: 'Box',
+      widthMeters: 1.6,
+      heightMeters: 2.0,
+      sheetCount: 2,
+    }),
+    null
+  );
+  assert.equal(
+    buildGlassCurtainConfigFromItem({
+      category: 'Porta',
+      widthMeters: 1.0,
+      heightMeters: 2.1,
+    }),
+    null
+  );
+
+  const rebuiltU = buildGlassCurtainConfigFromShapeSegments({
+    shape: 'U',
+    segments: [
+      { label: 'Lateral Esquerda', widthMeters: 1.4, glassCount: 2 },
+      { label: 'Frontal', widthMeters: 3.8, glassCount: 6 },
+      { label: 'Lateral Direita', widthMeters: 1.4, glassCount: 2 },
+    ],
+    heightMeters: 2.2,
+  });
+  assert.equal(rebuiltU.layout, 'u_shape');
+  assert.equal(rebuiltU.leftWidthMeters, 1.4);
+  assert.equal(rebuiltU.frontWidthMeters, 3.8);
+  assert.equal(rebuiltU.rightWidthMeters, 1.4);
+
+  const exportedSegs = buildCurtainSegmentsFromConfig(rebuiltU);
+  assert.equal(exportedSegs.length, 3);
+  assert.deepEqual(exportedSegs[1], {
+    label: 'Frontal',
+    widthMeters: 3.8,
+    glassCount: 6,
+  });
+
+  const est = formatEstimatedSheetDimensions(3.0, 5, 2.2);
+  assert.equal(est.sheetWidthMeters, 0.6);
+  assert.equal(est.dimensionsText, '~0,60m × 2,20m');
+});
+
+test('calculateQuoteFinancials stores WarrantyEntry descriptions in internalCosts when provided', () => {
+  const warranties = [
+    {
+      id: 'w1',
+      title: 'Pintura / Anodização',
+      duration: 12,
+      unit: 'Anos' as const,
+      description: 'Garantia contra descascamento',
+    },
+  ];
+  const { internalCosts } = calculateQuoteFinancials({
+    items: [],
+    laborInstallationCost: parseDecimalInput('450,50'),
+    profitMode: 'percent',
+    profitMarginPercent: parseDecimalInput('25,5'),
+    warranties,
+    infinitePayRates: defaultRates,
+  });
+
+  assert.equal(internalCosts.laborInstallationCost, 450.5);
+  assert.equal(internalCosts.profitMarginPercent, 25.5);
+  assert.equal(internalCosts.warranties?.[0].description, 'Garantia contra descascamento');
+});
+
+test('calculateItemFinancials supports manualTotalCost override while keeping glassCost + kitCost consistent', () => {
+  const plan = calculateBarCutPlan({
+    widthMeters: 2.0,
+    allow3m: true,
+    cost3m: 200,
+    allow6m: true,
+    cost6m: 380,
+  });
+
+  const auto = calculateItemFinancials({
+    widthMeters: 2.0,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    quantity: 1,
+    glassPricePerM2: 250,
+    extraMaterialCost: 0,
+    cutPlan: plan,
+  });
+  assert.equal(auto.isManualOverride, false);
+  assert.equal(auto.glassCost, 1000);
+  assert.equal(auto.kitCost, 200);
+  assert.equal(auto.totalItemCost, 1200);
+
+  const manualHigher = calculateItemFinancials({
+    widthMeters: 2.0,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    quantity: 1,
+    glassPricePerM2: 250,
+    extraMaterialCost: 0,
+    manualTotalCost: 1450,
+    cutPlan: plan,
+  });
+  assert.equal(manualHigher.isManualOverride, true);
+  assert.equal(manualHigher.totalItemCost, 1450);
+  assert.equal(manualHigher.glassCost, 1000);
+  assert.equal(manualHigher.kitCost, 450);
+
+  const manualLower = calculateItemFinancials({
+    widthMeters: 2.0,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    quantity: 1,
+    glassPricePerM2: 250,
+    extraMaterialCost: 0,
+    manualTotalCost: 850,
+    cutPlan: plan,
+  });
+  assert.equal(manualLower.isManualOverride, true);
+  assert.equal(manualLower.totalItemCost, 850);
+  assert.equal(manualLower.glassCost + manualLower.kitCost, 850);
+});
+
+test('mergeEssentialFinishColors ensures Preto Fosco and Branco are included when missing without duplicating existing entries', () => {
+  const remoteWithoutPretoBranco: FinishColor[] = [
+    { id: 'cor_bronze_103', name: 'Anodizado Bronze Escuro (BR103)', hexCode: '#6B4F3B' },
+    { id: 'cor_natural', name: 'Natural (Alumínio)', hexCode: '#CBD5E1' },
+  ];
+  const res = mergeEssentialFinishColors(remoteWithoutPretoBranco, true);
+  assert.equal(res.missingToSeed.length, 2);
+  assert.equal(res.merged.some((c) => c.name === 'Preto Fosco'), true);
+  assert.equal(res.merged.some((c) => c.name === 'Branco'), true);
+  assert.equal(res.merged.length, 4);
+
+  const alreadyHasPreto: FinishColor[] = [
+    { id: 'custom-black', name: 'Preto Brilhante', hexCode: '#000000' },
+  ];
+  const resPartial = mergeEssentialFinishColors(alreadyHasPreto, true);
+  assert.equal(resPartial.missingToSeed.length, 1);
+  assert.equal(resPartial.missingToSeed[0].name, 'Branco');
+});
+
+test('evaluateCurtainGlassRecommendation validates floor level, 0.60x1.50m limits, and 8mm/10mm rules', () => {
+  assert.equal(formatFloorLevelLabel(0), 'Térreo / Casa');
+  assert.equal(formatFloorLevelLabel(4), '4º andar');
+  assert.equal(formatFloorLevelLabel(null), 'Não informado');
+
+  // Within limits: 8mm + <= 0.60m x 1.50m + up to 4th floor -> compliant
+  const okSmall4th = evaluateCurtainGlassRecommendation({
+    category: 'Cortina de Vidro',
+    floorLevel: 4,
+    widthMeters: 3.0,
+    heightMeters: 1.5,
+    sheetCount: 5, // 0.60m per sheet
+    glassThicknessMm: 8,
+    glassTypeName: 'Vidro Temperado Incolor 8mm',
+  });
+  assert.equal(okSmall4th.applies, true);
+  assert.equal(okSmall4th.recommendedMinThicknessMm, 8);
+  assert.equal(okSmall4th.status, 'compliant');
+
+  // Exceeds 0.60m sheet width even on 2nd floor -> recommends 10mm (warning with 8mm)
+  const warnWideSheet = evaluateCurtainGlassRecommendation({
+    category: 'Cortina de Vidro',
+    floorLevel: 2,
+    widthMeters: 2.6,
+    heightMeters: 1.4,
+    sheetCount: 4, // 0.65m per sheet
+    glassThicknessMm: 8,
+    glassTypeName: 'Vidro Temperado Incolor 8mm',
+  });
+  assert.equal(warnWideSheet.recommendedMinThicknessMm, 10);
+  assert.equal(warnWideSheet.status, 'warning');
+
+  // Exceeds 1.50m height even on Térreo (0) -> recommends 10mm (warning with 8mm)
+  const warnTallSheet = evaluateCurtainGlassRecommendation({
+    category: 'Cortina de Vidro',
+    floorLevel: 0,
+    widthMeters: 2.4,
+    heightMeters: 1.6,
+    sheetCount: 4, // 0.60m per sheet
+    glassThicknessMm: 8,
+    glassTypeName: 'Vidro Temperado Incolor 8mm',
+  });
+  assert.equal(warnTallSheet.recommendedMinThicknessMm, 10);
+  assert.equal(warnTallSheet.status, 'warning');
+
+  // Above 4th floor (e.g. 5th floor) with small sheet + 8mm -> recommends 10mm (warning)
+  const warn5thFloor = evaluateCurtainGlassRecommendation({
+    category: 'Cortina de Vidro',
+    floorLevel: 5,
+    widthMeters: 2.2,
+    heightMeters: 1.4,
+    sheetCount: 4, // 0.55m per sheet
+    glassThicknessMm: 8,
+    glassTypeName: 'Vidro Temperado Incolor 8mm',
+  });
+  assert.equal(warn5thFloor.recommendedMinThicknessMm, 10);
+  assert.equal(warn5thFloor.status, 'warning');
+
+  // Above 4th floor with 10mm -> compliant
+  const ok6thFloor10mm = evaluateCurtainGlassRecommendation({
+    category: 'Cortina de Vidro',
+    floorLevel: 6,
+    widthMeters: 3.2,
+    heightMeters: 2.2,
+    sheetCount: 5,
+    glassThicknessMm: 10,
+    glassTypeName: 'Vidro Temperado Incolor 10mm',
+  });
+  assert.equal(ok6thFloor10mm.recommendedMinThicknessMm, 10);
+  assert.equal(ok6thFloor10mm.status, 'compliant');
+
+  // Non-curtain category -> does not apply
+  const boxItem = evaluateCurtainGlassRecommendation({
+    category: 'Box',
+    floorLevel: 10,
+    widthMeters: 1.5,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    glassThicknessMm: 8,
+    glassTypeName: 'Vidro Temperado Incolor 8mm',
+  });
+  assert.equal(boxItem.applies, false);
+});
 

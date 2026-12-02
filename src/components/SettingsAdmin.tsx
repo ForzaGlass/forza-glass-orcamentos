@@ -15,7 +15,7 @@ import {
   testSupabaseConnection,
   uploadImageAsset,
 } from '../services/supabaseClient';
-import { ForzaLogo } from './BrandVisuals';
+import { ForzaLogo, isLegacyFullBannerLogo } from './BrandVisuals';
 
 interface SettingsAdminProps {
   settings: ForzaSettings;
@@ -133,7 +133,7 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
                   onChange={(e) => handleLogoUpload(e.target.files?.[0])}
                 />
               </label>
-              {form.logoUrl && (
+              {form.logoUrl && !isLegacyFullBannerLogo(form.logoUrl) && (
                 <button
                   type="button"
                   onClick={() => setForm((p) => ({ ...p, logoUrl: '' }))}

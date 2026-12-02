@@ -17,7 +17,10 @@ import type {
   Quote,
   QuoteStatus,
 } from '../types/forza';
-import { isPremiumPartnerBrand } from '../utils/calculations';
+import {
+  isPremiumPartnerBrand,
+  mergeEssentialFinishColors,
+} from '../utils/calculations';
 import { getSupabaseClient } from './supabaseClient';
 
 export interface ForzaDatabaseState {
@@ -31,6 +34,28 @@ export interface ForzaDatabaseState {
 }
 
 const LOCAL_DB_KEY = 'forza_glass_db_v1';
+const ESSENTIAL_COLORS_SEEDED_KEY = 'forza_essential_colors_seeded_v1';
+
+function hasSeededEssentialColors(): boolean {
+  try {
+    return (
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(ESSENTIAL_COLORS_SEEDED_KEY) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function markSeededEssentialColors(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ESSENTIAL_COLORS_SEEDED_KEY, '1');
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function readLocalState(): ForzaDatabaseState {
   try {
@@ -72,7 +97,10 @@ function readLocalState(): ForzaDatabaseState {
           const defMatch = DEFAULT_GLASS_TYPES.find((dg) => dg.id === g.id);
           return { ...g, brandId: defMatch?.brandId ?? null };
         }),
-        finishColors: parsed.finishColors ?? DEFAULT_FINISH_COLORS,
+        finishColors: mergeEssentialFinishColors(
+          parsed.finishColors ?? DEFAULT_FINISH_COLORS,
+          !hasSeededEssentialColors()
+        ).merged,
         leftovers: parsed.leftovers ?? DEFAULT_LEFTOVERS,
         quotes: (parsed.quotes ?? DEFAULT_QUOTES).map((q) => ({
           ...q,
@@ -227,7 +255,7 @@ export async function loadAllForzaData(): Promise<{
           }))
         : local.glassTypes;
 
-    const finishColors: FinishColor[] =
+    const rawColors: FinishColor[] =
       colorsRes.data && colorsRes.data.length > 0
         ? colorsRes.data.map((r) => ({
             id: r.id,
@@ -235,6 +263,28 @@ export async function loadAllForzaData(): Promise<{
             hexCode: r.hex_code ?? '#111827',
           }))
         : local.finishColors;
+
+    const alreadySeededEssential = hasSeededEssentialColors();
+    const { merged: finishColors, missingToSeed } = mergeEssentialFinishColors(
+      rawColors,
+      !alreadySeededEssential
+    );
+    if (missingToSeed.length > 0) {
+      try {
+        await client.from('finish_colors').upsert(
+          missingToSeed.map((c) => ({
+            id: c.id,
+            name: c.name,
+            hex_code: c.hexCode,
+          }))
+        );
+        markSeededEssentialColors();
+      } catch {
+        // ignore network errors; merged colors remain available in UI
+      }
+    } else if (!alreadySeededEssential) {
+      markSeededEssentialColors();
+    }
 
     const leftovers: LeftoverStockItem[] = (leftoversRes.data ?? []).map((r) => ({
       id: r.id,
@@ -261,6 +311,11 @@ export async function loadAllForzaData(): Promise<{
       validUntil: r.valid_until ?? '',
       notes: r.notes ?? '',
       items: Array.isArray(r.items) ? r.items : [],
+      warranties: Array.isArray(r.warranties)
+        ? r.warranties
+        : Array.isArray(r.pricing?.projectWarranties)
+        ? r.pricing.projectWarranties
+        : undefined,
       internalCosts: r.internal_costs ?? local.quotes[0]?.internalCosts,
       pricing: r.pricing ?? local.quotes[0]?.pricing,
       stockCommitted: Boolean(r.stock_committed),
@@ -544,7 +599,11 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
   const client = getSupabaseClient();
   if (!client) return;
   try {
-    await client.from('quotes').upsert({
+    const pricingWithWarranties =
+      quote.warranties !== undefined
+        ? { ...quote.pricing, projectWarranties: quote.warranties }
+        : quote.pricing;
+    const payload = {
       id: quote.id,
       public_token: quote.publicToken,
       quote_number: quote.quoteNumber,
@@ -558,13 +617,19 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
       valid_until: quote.validUntil,
       notes: quote.notes,
       items: quote.items,
+      warranties: quote.warranties ?? [],
       internal_costs: quote.internalCosts,
-      pricing: quote.pricing,
+      pricing: pricingWithWarranties,
       stock_committed: quote.stockCommitted,
       approved_at: quote.approvedAt,
       created_at: quote.createdAt,
       updated_at: quote.updatedAt,
-    });
+    };
+    const { error } = await client.from('quotes').upsert(payload);
+    if (error && error.message.toLowerCase().includes('warranties')) {
+      const { warranties: _omitWarranties, ...fallbackPayload } = payload;
+      await client.from('quotes').upsert(fallbackPayload);
+    }
   } catch {
     // ignore
   }
@@ -635,6 +700,11 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
         validUntil: r.valid_until ?? '',
         notes: r.notes ?? '',
         items: Array.isArray(r.items) ? r.items : [],
+        warranties: Array.isArray(r.warranties)
+          ? r.warranties
+          : Array.isArray(r.pricing?.projectWarranties)
+          ? r.pricing.projectWarranties
+          : undefined,
         internalCosts: r.internal_costs,
         pricing: r.pricing,
         stockCommitted: Boolean(r.stock_committed),

@@ -1,15 +1,45 @@
 import type {
   BarCutPlan,
   CatalogProduct,
+  CurtainSegment,
+  CurtainShape,
+  FinishColor,
+  GlassCurtainConfig,
+  GlassCurtainLateralSide,
+  GlassCurtainLayout,
+  GlassCurtainStackingPoint,
   GlassType,
   InfinitePayRates,
   InstallmentOption,
   LeftoverStockItem,
   PartnerBrand,
+  ProfitSimulatorMode,
   QuoteInternalCosts,
   QuoteItem,
   QuotePricing,
+  WarrantyEntry,
+  WarrantyUnit,
 } from '../types/forza';
+
+/**
+ * Parses numeric inputs formatted with either Brazilian comma (e.g. "3,00")
+ * or dot (e.g. "3.00") reliably without NaN or badInput truncation.
+ */
+export function parseDecimalInput(raw: string | number | null | undefined): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  }
+  const clean = String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, '');
+  if (!clean) return 0;
+  const normalized =
+    clean.includes(',') && clean.includes('.')
+      ? clean.replace(/\./g, '').replace(',', '.')
+      : clean.replace(',', '.');
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
 
 export function roundCurrency(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -17,6 +47,22 @@ export function roundCurrency(value: number): number {
 
 export function roundMeters(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function roundAreaM2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 10000) / 10000;
+}
+
+/**
+ * Standard tempered glass billing rule: rounds a linear dimension (in meters)
+ * up to the next multiple of 5 cm (0.05m).
+ */
+export function roundUpTo5Cm(meters: number): number {
+  const safe = Math.max(0, Number.isFinite(meters) ? meters : 0);
+  if (safe === 0) return 0;
+  const mm = Math.round(safe * 1000 * 100) / 100;
+  const steps = Math.ceil((mm - 1e-6) / 50);
+  return roundMeters((steps * 50) / 1000);
 }
 
 export function formatCurrencyBRL(value: number): string {
@@ -30,6 +76,19 @@ export function formatCurrencyBRL(value: number): string {
 
 export function formatMeters(value: number): string {
   return `${(Number.isFinite(value) ? value : 0).toFixed(2).replace('.', ',')}m`;
+}
+
+export function formatAreaM2(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `${safe.toFixed(2).replace('.', ',')} m²`;
+}
+
+export function formatWarrantyDuration(duration: number, unit: WarrantyUnit): string {
+  const safe = Math.max(1, Math.round(Number(duration) || 1));
+  if (unit === 'Anos') {
+    return `${safe} ${safe === 1 ? 'Ano' : 'Anos'}`;
+  }
+  return `${safe} ${safe === 1 ? 'Mês' : 'Meses'}`;
 }
 
 /**
@@ -171,19 +230,33 @@ function findBestBarCombination(
   );
 }
 
+export function formatKitVarasLabel(
+  cutPlan: Pick<BarCutPlan, 'bars6mCount' | 'bars3mCount' | 'reusedLeftoverLength'>,
+  quantity = 1
+): string {
+  const qty = Math.max(1, Math.round(quantity || 1));
+  const b6 = cutPlan.bars6mCount * qty;
+  const b3 = cutPlan.bars3mCount * qty;
+  const parts: string[] = [];
+  if (b6 > 0) parts.push(`${b6}x ${b6 === 1 ? 'vara' : 'varas'} 6m`);
+  if (b3 > 0) parts.push(`${b3}x ${b3 === 1 ? 'vara' : 'varas'} 3m`);
+  if (cutPlan.reusedLeftoverLength > 0) {
+    parts.push(`sobra reutilizada ${formatMeters(cutPlan.reusedLeftoverLength)}`);
+  }
+  return parts.length > 0 ? parts.join(' + ') : 'Sem varas necessárias';
+}
+
 function formatCutSummary(
   bars6m: number,
   bars3m: number,
   reusedLeftoverMeters: number,
   newLeftoverMeters: number
 ): string {
-  const parts: string[] = [];
-  if (bars6m > 0) parts.push(`${bars6m}x barra 6m`);
-  if (bars3m > 0) parts.push(`${bars3m}x barra 3m`);
-  if (reusedLeftoverMeters > 0) {
-    parts.push(`sobra reutilizada ${formatMeters(reusedLeftoverMeters)}`);
-  }
-  const base = parts.length > 0 ? parts.join(' + ') : 'Sem barras necessárias';
+  const base = formatKitVarasLabel({
+    bars6mCount: bars6m,
+    bars3mCount: bars3m,
+    reusedLeftoverLength: reusedLeftoverMeters,
+  });
   if (newLeftoverMeters > 0) {
     return `${base} (sobra prevista: ${formatMeters(newLeftoverMeters)})`;
   }
@@ -225,57 +298,605 @@ export function findCompatibleLeftovers(
     .sort((a, b) => b.lengthMeters - a.lengthMeters);
 }
 
+export function mapCurtainLayoutToShape(layout: GlassCurtainLayout): CurtainShape {
+  if (layout === 'l_shape') return 'L';
+  if (layout === 'u_shape') return 'U';
+  return 'reta';
+}
+
+export function mapCurtainShapeToLayout(shape: CurtainShape): GlassCurtainLayout {
+  if (shape === 'L') return 'l_shape';
+  if (shape === 'U') return 'u_shape';
+  return 'straight';
+}
+
+export function buildCurtainSegmentsFromConfig(
+  config: GlassCurtainConfig
+): CurtainSegment[] {
+  const segments: CurtainSegment[] = [];
+  if (
+    config.layout === 'u_shape' ||
+    (config.layout === 'l_shape' && config.lateralSide === 'left')
+  ) {
+    segments.push({
+      label: 'Lateral Esquerda',
+      widthMeters: Math.max(0, roundMeters(config.leftWidthMeters || 0)),
+      glassCount: Math.max(1, Math.round(config.leftSheetCount || 1)),
+    });
+  }
+  segments.push({
+    label: 'Frontal',
+    widthMeters: Math.max(0, roundMeters(config.frontWidthMeters || 0)),
+    glassCount: Math.max(1, Math.round(config.frontSheetCount || 1)),
+  });
+  if (
+    config.layout === 'u_shape' ||
+    (config.layout === 'l_shape' && config.lateralSide === 'right')
+  ) {
+    segments.push({
+      label: 'Lateral Direita',
+      widthMeters: Math.max(0, roundMeters(config.rightWidthMeters || 0)),
+      glassCount: Math.max(1, Math.round(config.rightSheetCount || 1)),
+    });
+  }
+  return segments;
+}
+
+export function buildGlassCurtainConfigFromShapeSegments(params: {
+  shape: CurtainShape;
+  segments: CurtainSegment[];
+  heightMeters: number;
+  lateralSide?: GlassCurtainLateralSide;
+  stackingPoint?: GlassCurtainStackingPoint;
+}): GlassCurtainConfig {
+  const layout = mapCurtainShapeToLayout(params.shape);
+  const segs = params.segments;
+  const findByKeyword = (kw: string) =>
+    segs.find((s) => s.label.toLowerCase().includes(kw));
+
+  const frontSeg =
+    findByKeyword('front') ??
+    (params.shape === 'U' ? segs[1] : params.shape === 'L' ? segs[0] : segs[0]);
+  const leftSeg = findByKeyword('esq');
+  const rightSeg = findByKeyword('dir');
+
+  let lateralSide: GlassCurtainLateralSide = params.lateralSide ?? 'left';
+  if (params.shape === 'L' && !params.lateralSide) {
+    if (rightSeg && !leftSeg) {
+      lateralSide = 'right';
+    } else if (segs.length >= 2 && segs[0].label.toLowerCase().includes('front')) {
+      lateralSide = 'right';
+    } else {
+      lateralSide = 'left';
+    }
+  }
+
+  const resolvedLeft =
+    leftSeg ??
+    (params.shape === 'U'
+      ? segs[0]
+      : params.shape === 'L' && lateralSide === 'left'
+      ? segs[0]
+      : undefined);
+
+  const resolvedRight =
+    rightSeg ??
+    (params.shape === 'U'
+      ? segs[2]
+      : params.shape === 'L' && lateralSide === 'right'
+      ? segs[1]
+      : undefined);
+
+  const defaultStacking: GlassCurtainStackingPoint =
+    params.stackingPoint ??
+    (params.shape === 'U' ? 'both' : lateralSide === 'right' ? 'right' : 'left');
+
+  return {
+    layout,
+    lateralSide,
+    stackingPoint: defaultStacking,
+    frontWidthMeters: Math.max(0, roundMeters(frontSeg?.widthMeters ?? 1)),
+    frontSheetCount: Math.max(1, Math.round(frontSeg?.glassCount ?? 1)),
+    leftWidthMeters: Math.max(0, roundMeters(resolvedLeft?.widthMeters ?? 0)),
+    leftSheetCount: Math.max(1, Math.round(resolvedLeft?.glassCount ?? 1)),
+    rightWidthMeters: Math.max(0, roundMeters(resolvedRight?.widthMeters ?? 0)),
+    rightSheetCount: Math.max(1, Math.round(resolvedRight?.glassCount ?? 1)),
+    heightMeters: Math.max(0, roundMeters(params.heightMeters || 2.2)),
+  };
+}
+
+export function buildGlassCurtainConfigFromItem(
+  item: Pick<
+    QuoteItem,
+    | 'category'
+    | 'glassCurtainConfig'
+    | 'curtainShape'
+    | 'curtainSegments'
+    | 'widthMeters'
+    | 'heightMeters'
+    | 'sheetCount'
+  >
+): GlassCurtainConfig | null {
+  if (item.category !== 'Cortina de Vidro') return null;
+  if (item.glassCurtainConfig) return item.glassCurtainConfig;
+  if (item.curtainSegments && item.curtainSegments.length > 0) {
+    return buildGlassCurtainConfigFromShapeSegments({
+      shape: item.curtainShape ?? 'reta',
+      segments: item.curtainSegments,
+      heightMeters: item.heightMeters,
+    });
+  }
+  return {
+    layout: 'straight',
+    lateralSide: 'left',
+    stackingPoint: 'left',
+    frontWidthMeters: item.widthMeters,
+    frontSheetCount:
+      item.sheetCount ?? Math.max(1, Math.round(item.widthMeters / 0.65)),
+    leftWidthMeters: 0,
+    leftSheetCount: 1,
+    rightWidthMeters: 0,
+    rightSheetCount: 1,
+    heightMeters: item.heightMeters,
+  };
+}
+
+export function formatEstimatedSheetDimensions(
+  totalWidthMeters: number,
+  sheetCount: number,
+  heightMeters: number
+): {
+  sheetWidthMeters: number;
+  sheetHeightMeters: number;
+  widthText: string;
+  dimensionsText: string;
+} {
+  const count = Math.max(1, Math.round(sheetCount || 1));
+  const safeW = Math.max(0, Number.isFinite(totalWidthMeters) ? totalWidthMeters : 0);
+  const safeH = Math.max(0, Number.isFinite(heightMeters) ? heightMeters : 0);
+  const rawSheetW = safeW / count;
+  const widthText = `~${formatMeters(rawSheetW)}`;
+  return {
+    sheetWidthMeters: roundMeters(rawSheetW),
+    sheetHeightMeters: roundMeters(safeH),
+    widthText,
+    dimensionsText: `${widthText} × ${formatMeters(safeH)}`,
+  };
+}
+
+export interface GlassCurtainSideBreakdown {
+  sideKey: 'left' | 'front' | 'right';
+  label: string;
+  widthMeters: number;
+  sheetCount: number;
+  rawSheetWidthMeters: number;
+  billedSheetWidthMeters: number;
+  billedSheetHeightMeters: number;
+  singleSheetAreaM2: number;
+  billedAreaM2: number;
+}
+
+export interface GlassCurtainSummary {
+  totalLinearWidthMeters: number;
+  totalSheetCount: number;
+  heightMeters: number;
+  billedHeightMeters: number;
+  totalSingleUnitAreaM2: number;
+  sides: GlassCurtainSideBreakdown[];
+}
+
+export function resolveGlassCurtainSummary(
+  config: GlassCurtainConfig
+): GlassCurtainSummary {
+  const safeHeight = Math.max(
+    0,
+    Number.isFinite(config.heightMeters) ? config.heightMeters : 0
+  );
+  const billedHeight = roundUpTo5Cm(safeHeight);
+
+  const rawSides: Array<{
+    sideKey: 'left' | 'front' | 'right';
+    label: string;
+    widthMeters: number;
+    sheetCount: number;
+  }> = [];
+
+  if (
+    config.layout === 'u_shape' ||
+    (config.layout === 'l_shape' && config.lateralSide === 'left')
+  ) {
+    rawSides.push({
+      sideKey: 'left',
+      label: 'Lateral Esquerda',
+      widthMeters: Math.max(0, roundMeters(config.leftWidthMeters || 0)),
+      sheetCount: Math.max(1, Math.round(config.leftSheetCount || 1)),
+    });
+  }
+
+  rawSides.push({
+    sideKey: 'front',
+    label: 'Frontal',
+    widthMeters: Math.max(0, roundMeters(config.frontWidthMeters || 0)),
+    sheetCount: Math.max(1, Math.round(config.frontSheetCount || 1)),
+  });
+
+  if (
+    config.layout === 'u_shape' ||
+    (config.layout === 'l_shape' && config.lateralSide === 'right')
+  ) {
+    rawSides.push({
+      sideKey: 'right',
+      label: 'Lateral Direita',
+      widthMeters: Math.max(0, roundMeters(config.rightWidthMeters || 0)),
+      sheetCount: Math.max(1, Math.round(config.rightSheetCount || 1)),
+    });
+  }
+
+  const sides: GlassCurtainSideBreakdown[] = rawSides.map((s) => {
+    const rawSheetWidth = roundAreaM2(s.widthMeters / s.sheetCount);
+    const billedSheetWidth = roundUpTo5Cm(rawSheetWidth);
+    const singleSheetAreaM2 = roundAreaM2(billedSheetWidth * billedHeight);
+    const billedAreaM2 = roundAreaM2(singleSheetAreaM2 * s.sheetCount);
+    return {
+      sideKey: s.sideKey,
+      label: s.label,
+      widthMeters: s.widthMeters,
+      sheetCount: s.sheetCount,
+      rawSheetWidthMeters: rawSheetWidth,
+      billedSheetWidthMeters: billedSheetWidth,
+      billedSheetHeightMeters: billedHeight,
+      singleSheetAreaM2,
+      billedAreaM2,
+    };
+  });
+
+  return {
+    totalLinearWidthMeters: roundMeters(
+      sides.reduce((sum, s) => sum + s.widthMeters, 0)
+    ),
+    totalSheetCount: sides.reduce((sum, s) => sum + s.sheetCount, 0),
+    heightMeters: roundMeters(safeHeight),
+    billedHeightMeters: billedHeight,
+    totalSingleUnitAreaM2: roundAreaM2(
+      sides.reduce((sum, s) => sum + s.billedAreaM2, 0)
+    ),
+    sides,
+  };
+}
+
+function desiredOpenCountForEnd(totalSheets: number): number {
+  if (totalSheets >= 5) return 3;
+  if (totalSheets >= 2) return 2;
+  return 1;
+}
+
+export interface OpenSheetDistribution {
+  leftSideOpen: number;
+  frontLeftOpen: number;
+  frontRightOpen: number;
+  rightSideOpen: number;
+}
+
+/**
+ * Determines how many sheets (2 or 3 when available) are pivoted open at 90°
+ * at each end based on layout and selected stacking point (Esquerda, Direita, Ambos).
+ */
+export function computeGlassCurtainOpenCounts(
+  config: GlassCurtainConfig,
+  isOpen: boolean
+): OpenSheetDistribution {
+  if (!isOpen) {
+    return {
+      leftSideOpen: 0,
+      frontLeftOpen: 0,
+      frontRightOpen: 0,
+      rightSideOpen: 0,
+    };
+  }
+
+  const stackLeft =
+    config.stackingPoint === 'left' || config.stackingPoint === 'both';
+  const stackRight =
+    config.stackingPoint === 'right' || config.stackingPoint === 'both';
+
+  const leftSheets = Math.max(1, Math.round(config.leftSheetCount || 1));
+  const frontSheets = Math.max(1, Math.round(config.frontSheetCount || 1));
+  const rightSheets = Math.max(1, Math.round(config.rightSheetCount || 1));
+
+  if (config.layout === 'straight') {
+    if (stackLeft && stackRight) {
+      let l = Math.min(frontSheets >= 6 ? 3 : 2, frontSheets);
+      let r = Math.min(frontSheets >= 6 ? 3 : 2, Math.max(0, frontSheets - l));
+      if (frontSheets === 2) {
+        l = 1;
+        r = 1;
+      }
+      return {
+        leftSideOpen: 0,
+        frontLeftOpen: l,
+        frontRightOpen: r,
+        rightSideOpen: 0,
+      };
+    }
+    if (stackLeft) {
+      return {
+        leftSideOpen: 0,
+        frontLeftOpen: Math.min(desiredOpenCountForEnd(frontSheets), frontSheets),
+        frontRightOpen: 0,
+        rightSideOpen: 0,
+      };
+    }
+    return {
+      leftSideOpen: 0,
+      frontLeftOpen: 0,
+      frontRightOpen: Math.min(desiredOpenCountForEnd(frontSheets), frontSheets),
+      rightSideOpen: 0,
+    };
+  }
+
+  if (config.layout === 'l_shape') {
+    if (config.lateralSide === 'left') {
+      return {
+        leftSideOpen: stackLeft
+          ? Math.min(desiredOpenCountForEnd(leftSheets), leftSheets)
+          : 0,
+        frontLeftOpen: 0,
+        frontRightOpen: stackRight
+          ? Math.min(desiredOpenCountForEnd(frontSheets), frontSheets)
+          : 0,
+        rightSideOpen: 0,
+      };
+    }
+    return {
+      leftSideOpen: 0,
+      frontLeftOpen: stackLeft
+        ? Math.min(desiredOpenCountForEnd(frontSheets), frontSheets)
+        : 0,
+      frontRightOpen: 0,
+      rightSideOpen: stackRight
+        ? Math.min(desiredOpenCountForEnd(rightSheets), rightSheets)
+        : 0,
+    };
+  }
+
+  // U shape
+  return {
+    leftSideOpen: stackLeft
+      ? Math.min(desiredOpenCountForEnd(leftSheets), leftSheets)
+      : 0,
+    frontLeftOpen: 0,
+    frontRightOpen: 0,
+    rightSideOpen: stackRight
+      ? Math.min(desiredOpenCountForEnd(rightSheets), rightSheets)
+      : 0,
+  };
+}
+
+export interface TemperedGlassMetrics {
+  sheetCount: number;
+  quantity: number;
+  rawSheetWidthMeters: number;
+  rawSheetHeightMeters: number;
+  billedSheetWidthMeters: number;
+  billedSheetHeightMeters: number;
+  singleSheetAreaM2: number;
+  totalBilledAreaM2: number;
+  glassPricePerM2: number;
+  glassCost: number;
+  sideBreakdowns: GlassCurtainSideBreakdown[];
+}
+
+/**
+ * Computes individual glass sheet dimensions rounded up to 5 cm (0.05m) multiples
+ * on both width and height, total billed m², and exact glass cost.
+ * When `glassCurtainConfig` is provided, computes 5 cm sheet rounding separately per active side.
+ */
+export function calculateTemperedGlassMetrics(params: {
+  widthMeters: number;
+  heightMeters: number;
+  sheetCount?: number;
+  quantity?: number;
+  glassPricePerM2: number;
+  glassCurtainConfig?: GlassCurtainConfig | null;
+}): TemperedGlassMetrics {
+  const qty = Math.max(1, Math.round(params.quantity || 1));
+  const pricePerM2 = Math.max(
+    0,
+    Number.isFinite(params.glassPricePerM2) ? params.glassPricePerM2 : 0
+  );
+
+  if (params.glassCurtainConfig) {
+    const summary = resolveGlassCurtainSummary(params.glassCurtainConfig);
+    const totalBilledAreaM2 = roundAreaM2(summary.totalSingleUnitAreaM2 * qty);
+    const glassCost = roundCurrency(totalBilledAreaM2 * pricePerM2);
+    const primarySide =
+      summary.sides.find((s) => s.sideKey === 'front') ?? summary.sides[0];
+
+    return {
+      sheetCount: summary.totalSheetCount,
+      quantity: qty,
+      rawSheetWidthMeters: primarySide?.rawSheetWidthMeters ?? 0,
+      rawSheetHeightMeters: summary.heightMeters,
+      billedSheetWidthMeters: primarySide?.billedSheetWidthMeters ?? 0,
+      billedSheetHeightMeters: summary.billedHeightMeters,
+      singleSheetAreaM2: primarySide?.singleSheetAreaM2 ?? 0,
+      totalBilledAreaM2,
+      glassPricePerM2: pricePerM2,
+      glassCost,
+      sideBreakdowns: summary.sides,
+    };
+  }
+
+  const sheets = Math.max(1, Math.round(params.sheetCount || 1));
+  const safeWidth = Math.max(0, Number.isFinite(params.widthMeters) ? params.widthMeters : 0);
+  const safeHeight = Math.max(0, Number.isFinite(params.heightMeters) ? params.heightMeters : 0);
+
+  const rawSheetWidthMeters = roundAreaM2(safeWidth / sheets);
+  const rawSheetHeightMeters = roundMeters(safeHeight);
+  const billedSheetWidthMeters = roundUpTo5Cm(rawSheetWidthMeters);
+  const billedSheetHeightMeters = roundUpTo5Cm(rawSheetHeightMeters);
+  const singleSheetAreaM2 = roundAreaM2(billedSheetWidthMeters * billedSheetHeightMeters);
+  const totalBilledAreaM2 = roundAreaM2(singleSheetAreaM2 * sheets * qty);
+  const glassCost = roundCurrency(totalBilledAreaM2 * pricePerM2);
+
+  return {
+    sheetCount: sheets,
+    quantity: qty,
+    rawSheetWidthMeters,
+    rawSheetHeightMeters,
+    billedSheetWidthMeters,
+    billedSheetHeightMeters,
+    singleSheetAreaM2,
+    totalBilledAreaM2,
+    glassPricePerM2: pricePerM2,
+    glassCost,
+    sideBreakdowns: [
+      {
+        sideKey: 'front',
+        label: 'Frontal',
+        widthMeters: roundMeters(safeWidth),
+        sheetCount: sheets,
+        rawSheetWidthMeters,
+        billedSheetWidthMeters,
+        billedSheetHeightMeters,
+        singleSheetAreaM2,
+        billedAreaM2: roundAreaM2(singleSheetAreaM2 * sheets),
+      },
+    ],
+  };
+}
+
 export function calculateItemFinancials(item: {
   widthMeters: number;
   heightMeters: number;
+  sheetCount?: number;
   quantity: number;
   glassPricePerM2: number;
   extraMaterialCost: number;
+  manualTotalCost?: number | null;
   cutPlan: BarCutPlan;
-}): { glassCost: number; totalItemCost: number } {
-  const qty = Math.max(1, Math.round(item.quantity || 1));
-  const area = Math.max(0, item.widthMeters) * Math.max(0, item.heightMeters);
-  const glassCost = roundCurrency(area * Math.max(0, item.glassPricePerM2) * qty);
+  glassCurtainConfig?: GlassCurtainConfig | null;
+}): {
+  glassCost: number;
+  kitCost: number;
+  totalItemCost: number;
+  isManualOverride: boolean;
+  glassMetrics: TemperedGlassMetrics;
+} {
+  const glassMetrics = calculateTemperedGlassMetrics({
+    widthMeters: item.widthMeters,
+    heightMeters: item.heightMeters,
+    sheetCount: item.sheetCount,
+    quantity: item.quantity,
+    glassPricePerM2: item.glassPricePerM2,
+    glassCurtainConfig: item.glassCurtainConfig,
+  });
+  const qty = glassMetrics.quantity;
   const barsCost = roundCurrency(item.cutPlan.newBarsCost * qty);
   const extraCost = roundCurrency(Math.max(0, item.extraMaterialCost) * qty);
+  const baseKitCost = roundCurrency(barsCost + extraCost);
+
+  if (
+    item.manualTotalCost !== null &&
+    item.manualTotalCost !== undefined &&
+    Number.isFinite(item.manualTotalCost) &&
+    item.manualTotalCost >= 0
+  ) {
+    const manualTotal = roundCurrency(item.manualTotalCost);
+    if (manualTotal >= glassMetrics.glassCost) {
+      return {
+        glassCost: glassMetrics.glassCost,
+        kitCost: roundCurrency(manualTotal - glassMetrics.glassCost),
+        totalItemCost: manualTotal,
+        isManualOverride: true,
+        glassMetrics,
+      };
+    }
+    return {
+      glassCost: manualTotal,
+      kitCost: 0,
+      totalItemCost: manualTotal,
+      isManualOverride: true,
+      glassMetrics,
+    };
+  }
+
   return {
-    glassCost,
-    totalItemCost: roundCurrency(glassCost + barsCost + extraCost),
+    glassCost: glassMetrics.glassCost,
+    kitCost: baseKitCost,
+    totalItemCost: roundCurrency(glassMetrics.glassCost + baseKitCost),
+    isManualOverride: false,
+    glassMetrics,
   };
 }
 
 /**
- * Computes full internal costs, target Pix cash price, and InfinitePay grossed-up
- * installment prices so Forza Glass preserves its exact net profit in every option.
+ * Computes full internal costs (Glass + Kit + Labor/Installation + optional extras),
+ * Cost + Profit final Pix price (supporting both % over cost and fixed R$),
+ * and InfinitePay grossed-up installment prices preserving net profit.
  */
 export function calculateQuoteFinancials(params: {
   items: QuoteItem[];
-  insumosPercent: number;
-  fuelCost: number;
-  helperDailyCount: number;
-  helperDailyRate: number;
-  includeArt: boolean;
-  artCost: number;
+  laborInstallationCost?: number;
+  insumosPercent?: number;
+  fuelCost?: number;
+  helperDailyCount?: number;
+  helperDailyRate?: number;
+  includeArt?: boolean;
+  artCost?: number;
   outsourcedPaintingCost?: number;
+  profitMode?: ProfitSimulatorMode;
   profitMarginPercent: number;
+  profitFixedValue?: number;
+  warranties?: WarrantyEntry[];
   infinitePayRates: InfinitePayRates;
 }): { internalCosts: QuoteInternalCosts; pricing: QuotePricing } {
-  const materialsCost = roundCurrency(
-    params.items.reduce((sum, item) => sum + item.totalItemCost, 0)
+  const glassTotalCost = roundCurrency(
+    params.items.reduce((sum, item) => sum + (item.glassCost || 0), 0)
   );
-  const insumosPercent = Math.max(0, params.insumosPercent);
+  const kitTotalCost = roundCurrency(
+    params.items.reduce((sum, item) => {
+      const kit =
+        item.kitCost !== undefined
+          ? item.kitCost
+          : Math.max(0, (item.totalItemCost || 0) - (item.glassCost || 0));
+      return sum + kit;
+    }, 0)
+  );
+  const totalBilledAreaM2 = roundAreaM2(
+    params.items.reduce((sum, item) => {
+      if (item.billedAreaM2 !== undefined) return sum + item.billedAreaM2;
+      const metrics = calculateTemperedGlassMetrics({
+        widthMeters: item.widthMeters,
+        heightMeters: item.heightMeters,
+        sheetCount: item.sheetCount,
+        quantity: item.quantity,
+        glassPricePerM2: item.glassPricePerM2,
+        glassCurtainConfig: item.glassCurtainConfig,
+      });
+      return sum + metrics.totalBilledAreaM2;
+    }, 0)
+  );
+
+  const materialsCost = roundCurrency(glassTotalCost + kitTotalCost);
+  const laborInstallationCost = roundCurrency(
+    Math.max(0, params.laborInstallationCost ?? 0)
+  );
+  const insumosPercent = Math.max(0, params.insumosPercent ?? 0);
   const insumosCost = roundCurrency(materialsCost * (insumosPercent / 100));
-  const fuelCost = roundCurrency(Math.max(0, params.fuelCost));
-  const helperDailyCount = Math.max(0, params.helperDailyCount);
-  const helperDailyRate = Math.max(0, params.helperDailyRate);
+  const fuelCost = roundCurrency(Math.max(0, params.fuelCost ?? 0));
+  const helperDailyCount = Math.max(0, params.helperDailyCount ?? 0);
+  const helperDailyRate = Math.max(0, params.helperDailyRate ?? 0);
   const helperTotalCost = roundCurrency(helperDailyCount * helperDailyRate);
-  const artCost = params.includeArt ? roundCurrency(Math.max(0, params.artCost)) : 0;
+  const artCost = params.includeArt ? roundCurrency(Math.max(0, params.artCost ?? 0)) : 0;
   const outsourcedPaintingCost = roundCurrency(
     Math.max(0, params.outsourcedPaintingCost ?? 0)
   );
 
   const totalInternalCost = roundCurrency(
-    materialsCost +
+    glassTotalCost +
+      kitTotalCost +
+      laborInstallationCost +
       insumosCost +
       fuelCost +
       helperTotalCost +
@@ -283,13 +904,22 @@ export function calculateQuoteFinancials(params: {
       outsourcedPaintingCost
   );
 
-  // Margin % is net margin over Pix sale price (clamped at 90% to avoid division by zero)
-  const clampedMargin = Math.min(90, Math.max(0, params.profitMarginPercent));
-  const cashPricePix =
-    totalInternalCost > 0
-      ? roundCurrency(totalInternalCost / (1 - clampedMargin / 100))
-      : 0;
-  const netProfitAtCashPrice = roundCurrency(cashPricePix - totalInternalCost);
+  const profitMode: ProfitSimulatorMode = params.profitMode ?? 'percent';
+  let netProfitAtCashPrice = 0;
+  let effectivePercent = 0;
+
+  if (profitMode === 'fixed') {
+    netProfitAtCashPrice = roundCurrency(Math.max(0, params.profitFixedValue ?? 0));
+    effectivePercent =
+      totalInternalCost > 0
+        ? roundCurrency((netProfitAtCashPrice / totalInternalCost) * 100)
+        : 0;
+  } else {
+    effectivePercent = Math.max(0, params.profitMarginPercent || 0);
+    netProfitAtCashPrice = roundCurrency(totalInternalCost * (effectivePercent / 100));
+  }
+
+  const cashPricePix = roundCurrency(totalInternalCost + netProfitAtCashPrice);
 
   const debitFee = Math.min(95, Math.max(0, params.infinitePayRates.debit));
   const debitPrice =
@@ -315,6 +945,10 @@ export function calculateQuoteFinancials(params: {
 
   return {
     internalCosts: {
+      glassTotalCost,
+      kitTotalCost,
+      totalBilledAreaM2,
+      laborInstallationCost,
       materialsCost,
       insumosPercent,
       insumosCost,
@@ -322,11 +956,14 @@ export function calculateQuoteFinancials(params: {
       helperDailyCount,
       helperDailyRate,
       helperTotalCost,
-      includeArt: params.includeArt,
+      includeArt: Boolean(params.includeArt),
       artCost,
       outsourcedPaintingCost,
       totalInternalCost,
-      profitMarginPercent: clampedMargin,
+      profitMode,
+      profitMarginPercent: roundCurrency(effectivePercent),
+      profitFixedValue: netProfitAtCashPrice,
+      ...(params.warranties !== undefined ? { warranties: params.warranties } : {}),
     },
     pricing: {
       cashPricePix,
@@ -565,4 +1202,223 @@ export function resolveItemGalleryPhotos(
   return gallery;
 }
 
+const ESSENTIAL_FINISH_COLORS: FinishColor[] = [
+  { id: 'col-preto', name: 'Preto Fosco', hexCode: '#18181B' },
+  { id: 'col-branco', name: 'Branco', hexCode: '#F8FAFC' },
+];
+
+/**
+ * Ensures standard architectural glazing finishes (Preto Fosco and Branco) are
+ * included in finish color options when missing from remote/local catalog data.
+ */
+export function mergeEssentialFinishColors(
+  colors: FinishColor[],
+  ensureStandards = true
+): { merged: FinishColor[]; missingToSeed: FinishColor[] } {
+  const base = Array.isArray(colors) ? [...colors] : [];
+  if (!ensureStandards) {
+    return { merged: base, missingToSeed: [] };
+  }
+
+  const hasPreto = base.some((c) => c.name.toLowerCase().includes('preto'));
+  const hasBranco = base.some((c) => c.name.toLowerCase().includes('branco'));
+
+  const missingToSeed: FinishColor[] = [];
+  if (!hasPreto) missingToSeed.push(ESSENTIAL_FINISH_COLORS[0]);
+  if (!hasBranco) missingToSeed.push(ESSENTIAL_FINISH_COLORS[1]);
+
+  return {
+    merged: [...missingToSeed, ...base],
+    missingToSeed,
+  };
+}
+
+export interface CurtainGlassRecommendation {
+  applies: boolean;
+  floorLevel: number | null;
+  floorLabel: string;
+  maxSheetWidthMeters: number;
+  heightMeters: number;
+  selectedThicknessMm: number | null;
+  selectedGlassName: string;
+  recommendedMinThicknessMm: 8 | 10;
+  recommendedSpecLabel: string;
+  status: 'unverified' | 'compliant' | 'warning';
+  reasonSummary: string;
+  detailedInternalNote: string;
+  detailedClientNote: string;
+  normReference: string;
+}
+
+export function formatFloorLevelLabel(floorLevel: number | null | undefined): string {
+  if (floorLevel === null || floorLevel === undefined || !Number.isFinite(floorLevel)) {
+    return 'Não informado';
+  }
+  const rounded = Math.max(0, Math.round(floorLevel));
+  if (rounded === 0) return 'Térreo / Casa';
+  return `${rounded}º andar`;
+}
+
+export function parseGlassThicknessFromName(glassName?: string): number | null {
+  if (!glassName) return null;
+  const match = glassName.match(/(\d+)\s*mm/i);
+  if (match) {
+    const val = Number(match[1]);
+    return Number.isFinite(val) && val > 0 ? val : null;
+  }
+  const lamMatch = glassName.match(/(\d+)\s*\+\s*(\d+)/);
+  if (lamMatch) {
+    const val = Number(lamMatch[1]) + Number(lamMatch[2]);
+    return Number.isFinite(val) && val > 0 ? val : null;
+  }
+  return null;
+}
+
+/**
+ * Evaluates floor level + per-sheet dimensions against Forza Glass / ABNT NBR 16259 & NBR 7199
+ * guidelines:
+ * - Up to 4th floor AND sheet <= 0.60m wide x 1.50m tall: 8mm Tempered allowed.
+ * - Over 0.60m wide OR over 1.50m tall: recommends 10mm.
+ * - Above 4th floor: recommends 10mm (Tempered or Tempered-Laminated) due to higher wind load.
+ */
+export function evaluateCurtainGlassRecommendation(params: {
+  category: string;
+  floorLevel?: number | null;
+  widthMeters: number;
+  heightMeters: number;
+  sheetCount?: number;
+  glassCurtainConfig?: GlassCurtainConfig | null;
+  glassThicknessMm?: number | null;
+  glassTypeName?: string;
+}): CurtainGlassRecommendation {
+  const normReference = 'ABNT NBR 16259 / NBR 7199';
+  const floorLevel =
+    params.floorLevel !== null &&
+    params.floorLevel !== undefined &&
+    Number.isFinite(params.floorLevel)
+      ? Math.max(0, Math.round(params.floorLevel))
+      : null;
+  const floorLabel = formatFloorLevelLabel(floorLevel);
+  const selectedGlassName = (params.glassTypeName || '').trim() || 'Vidro selecionado';
+  const parsedFromName = parseGlassThicknessFromName(selectedGlassName);
+  const selectedThicknessMm =
+    params.glassThicknessMm && params.glassThicknessMm > 0
+      ? params.glassThicknessMm
+      : parsedFromName;
+
+  if (params.category !== 'Cortina de Vidro') {
+    return {
+      applies: false,
+      floorLevel,
+      floorLabel,
+      maxSheetWidthMeters: 0,
+      heightMeters: params.heightMeters,
+      selectedThicknessMm,
+      selectedGlassName,
+      recommendedMinThicknessMm: 8,
+      recommendedSpecLabel: '',
+      status: 'compliant',
+      reasonSummary: '',
+      detailedInternalNote: '',
+      detailedClientNote: '',
+      normReference,
+    };
+  }
+
+  let maxSheetWidthMeters = 0;
+  if (params.glassCurtainConfig) {
+    const summary = resolveGlassCurtainSummary(params.glassCurtainConfig);
+    maxSheetWidthMeters = summary.sides.reduce((max, s) => {
+      const sw = s.widthMeters / Math.max(1, s.sheetCount);
+      return sw > max ? sw : max;
+    }, 0);
+  } else {
+    const sheets = Math.max(1, Math.round(params.sheetCount || 1));
+    maxSheetWidthMeters = Math.max(0, params.widthMeters) / sheets;
+  }
+  maxSheetWidthMeters = Math.round((maxSheetWidthMeters + Number.EPSILON) * 100) / 100;
+  const heightMeters = Math.max(0, params.heightMeters || 0);
+
+  const exceedsWidth = maxSheetWidthMeters > 0.6 + 1e-6;
+  const exceedsHeight = heightMeters > 1.5 + 1e-6;
+  const exceeds8mmDimensions = exceedsWidth || exceedsHeight;
+  const exceeds4thFloor = floorLevel !== null && floorLevel > 4;
+
+  const recommendedMinThicknessMm: 8 | 10 =
+    exceeds8mmDimensions || exceeds4thFloor ? 10 : 8;
+
+  const recommendedSpecLabel = exceeds4thFloor
+    ? 'Vidro 10mm (Temperado 10mm ou Temperado Laminado 5+5)'
+    : exceeds8mmDimensions
+    ? 'Vidro Temperado 10mm (ou Temperado Laminado 10mm)'
+    : 'Vidro Temperado 8mm (ou 10mm)';
+
+  const isPlainCommonGlass =
+    /\bcomum\b|\bfloat\b|\brecozido\b/i.test(selectedGlassName) &&
+    !/temperado|laminado/i.test(selectedGlassName);
+
+  const sheetDimsText = `${formatMeters(maxSheetWidthMeters)} × ${formatMeters(heightMeters)}`;
+
+  let reasonSummary = '';
+  if (exceeds4thFloor && exceeds8mmDimensions) {
+    reasonSummary = `Andar elevado (${floorLabel}) e folha estimada de ~${sheetDimsText} excedem o limite para 8mm (máx. 0,60m × 1,50m até o 4º andar).`;
+  } else if (exceeds4thFloor) {
+    reasonSummary = `Instalação no ${floorLabel} (acima do 4º andar) exige maior resistência à carga de vento.`;
+  } else if (exceeds8mmDimensions) {
+    reasonSummary = `Folha estimada de ~${sheetDimsText} excede o limite de 0,60m × 1,50m para vidro 8mm.`;
+  } else {
+    reasonSummary = `Folha de ~${sheetDimsText}${
+      floorLevel !== null ? ` no ${floorLabel}` : ''
+    } dentro da faixa compatível com ${recommendedMinThicknessMm}mm.`;
+  }
+
+  let status: CurtainGlassRecommendation['status'] = 'compliant';
+  if (isPlainCommonGlass) {
+    status = 'warning';
+    reasonSummary =
+      'Vidro comum não é indicado para cortina de vidro retrátil; utilize vidro Temperado ou Temperado Laminado.';
+  } else if (
+    selectedThicknessMm !== null &&
+    selectedThicknessMm < recommendedMinThicknessMm
+  ) {
+    status = 'warning';
+  } else if (floorLevel === null && !exceeds8mmDimensions) {
+    status = 'unverified';
+  }
+
+  const detailedInternalNote =
+    status === 'warning'
+      ? `${reasonSummary} Recomendação técnica (${normReference}): utilizar ${recommendedSpecLabel}. Caso o cliente opte por manter "${selectedGlassName}" por questão orçamentária, a proposta exibirá uma nota técnica discreta documentando a especificação recomendada e a ciência do contratante (verificar também regras do condomínio).`
+      : status === 'unverified'
+      ? `Informe o andar da instalação para validar a espessura ideal conforme carga de vento (${normReference}). Para folhas de até 0,60m × 1,50m até o 4º andar, 8mm atende; acima disso ou a partir do 5º andar, recomenda-se 10mm.`
+      : `Especificação "${selectedGlassName}" compatível com ${
+          floorLevel !== null ? floorLabel : 'as medidas informadas'
+        } (~${sheetDimsText}) segundo referência ${normReference}.${
+          exceeds4thFloor
+            ? ' Em pavimentos acima do 4º andar, confirme também eventual exigência de vidro Temperado Laminado ou ART na convenção do condomínio.'
+            : ''
+        }`;
+
+  const detailedClientNote =
+    status === 'warning'
+      ? `Para o pavimento informado (${floorLabel}) e folhas estimadas em ~${sheetDimsText}, a recomendação técnica de referência (${normReference}) é ${recommendedSpecLabel}. A opção por "${selectedGlassName}" neste orçamento atende à solicitação comercial/orçamentária do cliente, ficando recomendada a conferência prévia junto à convenção do condomínio.`
+      : `Especificação "${selectedGlassName}" dimensionada para ${floorLabel} com folhas estimadas em ~${sheetDimsText} (${normReference}).`;
+
+  return {
+    applies: true,
+    floorLevel,
+    floorLabel,
+    maxSheetWidthMeters,
+    heightMeters,
+    selectedThicknessMm,
+    selectedGlassName,
+    recommendedMinThicknessMm,
+    recommendedSpecLabel,
+    status,
+    reasonSummary,
+    detailedInternalNote,
+    detailedClientNote,
+    normReference,
+  };
+}
 
