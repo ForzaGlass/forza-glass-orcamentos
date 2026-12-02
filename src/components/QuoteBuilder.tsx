@@ -12,9 +12,7 @@ import {
   Check,
   Copy,
   Send,
-  RotateCcw,
   Paintbrush,
-  Award,
   ShieldCheck,
   Layers,
 } from 'lucide-react';
@@ -52,7 +50,6 @@ import {
   buildInternalSummaryWhatsAppUrl,
 } from '../utils/whatsapp';
 import { SearchableSelect } from './SearchableSelect';
-import { BrandMark } from './BrandVisuals';
 import { Cortina3DPreview } from './Cortina3DPreview';
 
 interface QuoteBuilderProps {
@@ -82,7 +79,6 @@ function defaultVisitDatetime(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T10:00`;
 }
 
-// Arredondamento padrão de têmpera (múltiplo de 5 cm = 0,05m por folha)
 function roundUp5cm(val: number): number {
   if (val <= 0) return 0;
   return Math.ceil(val * 20 - 1e-9) / 20;
@@ -135,7 +131,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [publicToken] = useState(
     initialQuote?.publicToken ?? `fg-${Math.random().toString(36).slice(2, 10)}`
   );
-  const [quoteNumber, setQuoteNumber] = useState(
+  const [quoteNumber] = useState(
     initialQuote?.quoteNumber ??
       `FG-${new Date().getFullYear()}-${String(Math.floor(100 + Math.random() * 900))}`
   );
@@ -145,7 +141,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [clientName, setClientName] = useState(initialQuote?.clientName ?? '');
   const [clientPhone, setClientPhone] = useState(initialQuote?.clientPhone ?? '');
   const [clientAddress, setClientAddress] = useState(initialQuote?.clientAddress ?? '');
-  const [visitDatetime, setVisitDatetime] = useState(
+  const [visitDatetime] = useState(
     initialQuote?.visitDatetime ?? defaultVisitDatetime()
   );
   const [validityDays, setValidityDays] = useState(
@@ -156,17 +152,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   );
   const [notes, setNotes] = useState(initialQuote?.notes ?? '');
 
-  // Items
   const [items, setItems] = useState<QuoteItem[]>(initialQuote?.items ?? []);
-
-  // Garantias
   const [warranties, setWarranties] = useState<WarrantyEntry[]>(
     initialQuote?.warranties ??
       initialQuote?.internalCosts?.warranties ??
       DEFAULT_WARRANTIES
   );
 
-  // Add item form state
   const [itemMode, setItemMode] = useState<'catalog' | 'custom'>('catalog');
   const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '');
   const [customName, setCustomName] = useState('');
@@ -194,7 +186,6 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [selectedGlassId, setSelectedGlassId] = useState(glassTypes[0]?.id ?? '');
   const [customGlassPrice, setCustomGlassPrice] = useState('');
 
-  // Formato Cortina (Reta, L, U) + Medidas
   const [curtainShape, setCurtainShape] = useState<CurtainShape>('reta');
   const [frontWidthInput, setFrontWidthInput] = useState('3,00');
   const [frontLeavesInput, setFrontLeavesInput] = useState('5');
@@ -205,7 +196,6 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [heightInput, setHeightInput] = useState('2,20');
   const [qtyInput, setQtyInput] = useState('1');
 
-  // Internal expenses & profit
   const [insumosPercent, setInsumosPercent] = useState(
     initialQuote?.internalCosts.insumosPercent ?? settings.insumosPercent
   );
@@ -230,11 +220,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     initialQuote?.internalCosts.profitMarginPercent ?? 30
   );
 
-  // Reverse Discount Calculator
   const [reverseTargetPrice, setReverseTargetPrice] = useState('');
   const [reverseMethod, setReverseMethod] = useState<string>('pix');
 
-  // Feedback states
   const [formError, setFormError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
@@ -245,7 +233,6 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     [items]
   );
 
-  // Live preview com cálculo discriminado de Kit + Vidro (com arredondamento de 5cm por folha)
   const draftItemPreview = useMemo(() => {
     const h = parseNum(heightInput);
     const qty = Math.max(1, Math.round(parseNum(qtyInput) || 1));
@@ -255,7 +242,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
         ? products.find((p) => p.id === selectedProductId)
         : undefined;
     const category = prod ? prod.category : customCategory;
-    const isCurtain = category === 'Cortina de Vidro';
+    const isCurtain =
+      category === 'Cortina de Vidro' ||
+      (prod?.name ?? customName).toLowerCase().includes('sacada') ||
+      (prod?.name ?? customName).toLowerCase().includes('cortina');
 
     const segments: CurtainSegment[] = [];
     if (isCurtain && curtainShape === 'L') {
@@ -297,3 +287,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       });
     }
 
+    const totalWidth = segments.reduce((acc, s) => acc + s.widthMeters, 0);
+
+    const roundedH = roundUp5cm(h);
+    const glassAreaM2 = segments.reduce((acc, seg) => {
+      if (seg.widthMeters <= 0 || h <= 0) return acc;
+      const leaves = Math.max(1, seg.glassCount);
+      const leafW = roundUp5cm(seg.widthMeters / leaves);
