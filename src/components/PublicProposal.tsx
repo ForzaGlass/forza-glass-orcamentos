@@ -4,11 +4,11 @@ import {
   CheckCircle2,
   ShieldCheck,
   Award,
-  Instagram,
   Phone,
   MapPin,
   Calendar,
   ArrowLeft,
+  ArrowUpRight,
   Check,
   Images,
   ZoomIn,
@@ -57,6 +57,47 @@ interface PublicProposalProps {
   isAdminPreview?: boolean;
   onExitPreview?: () => void;
   onApproveQuote: (documentNumber: string) => Promise<void>;
+}
+
+const InstagramColorIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    className={className}
+    fill="none"
+    aria-hidden="true"
+  >
+    <defs>
+      <radialGradient id="igGrad" cx="30%" cy="107%" r="150%">
+        <stop offset="0%" stopColor="#fdf497" />
+        <stop offset="5%" stopColor="#fdf497" />
+        <stop offset="45%" stopColor="#fd5949" />
+        <stop offset="60%" stopColor="#d6249f" />
+        <stop offset="90%" stopColor="#285AEB" />
+      </radialGradient>
+    </defs>
+    <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="url(#igGrad)" />
+    <rect
+      x="5.75"
+      y="5.75"
+      width="12.5"
+      height="12.5"
+      rx="3.75"
+      stroke="#FFFFFF"
+      strokeWidth="1.7"
+    />
+    <circle cx="12" cy="12" r="3.1" stroke="#FFFFFF" strokeWidth="1.7" />
+    <circle cx="15.95" cy="8.05" r="1.05" fill="#FFFFFF" />
+  </svg>
+);
+
+function extractInstagramHandle(url: string): string {
+  try {
+    const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
+    const seg = parsed.pathname.split('/').filter(Boolean)[0];
+    return seg ? `@${seg.replace(/^@/, '')}` : '@forzaglass';
+  } catch {
+    return '@forzaglass';
+  }
 }
 
 interface ProposalItemGalleryProps {
@@ -1069,34 +1110,116 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
           )}
         </section>
 
-        {/* Institutional Section: Por que escolher a Forza Glass? */}
-        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-4 print-avoid-break">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                Por que escolher a Forza Glass?
-              </h2>
-              <p className="text-xs text-[#00A8E8] font-medium mt-0.5">
-                {settings.slogan}
-              </p>
+        {/* Institutional Section: Nossa História, Seu Projeto */}
+        <section
+          data-institutional-section="true"
+          className="bg-white border border-slate-200 rounded-2xl overflow-hidden print-avoid-break"
+        >
+          <div className="p-6 sm:p-9 space-y-7">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 pb-6 border-b border-slate-100">
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[#00A8E8]">
+                  Por que escolher a {settings.companyName}?
+                </div>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  Nossa História, Seu Projeto
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {settings.slogan}
+                </p>
+              </div>
+
+              {settings.instagramUrl && (
+                <a
+                  href={settings.instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-instagram-cta="true"
+                  className="no-print group inline-flex items-center gap-3 px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:border-pink-300 hover:shadow-sm hover:-translate-y-0.5 transition-all duration-200 self-start md:self-auto"
+                >
+                  <InstagramColorIcon className="w-6 h-6 shrink-0 transition-transform duration-200 group-hover:scale-105" />
+                  <div className="text-left leading-tight">
+                    <span className="block text-xs font-bold text-slate-900">
+                      Conheça nosso Instagram
+                    </span>
+                    <span className="block text-[11px] font-medium text-slate-500 group-hover:text-pink-600 transition-colors">
+                      Obras reais · {extractInstagramHandle(settings.instagramUrl)}
+                    </span>
+                  </div>
+                  <ArrowUpRight className="w-4 h-4 text-slate-400 group-hover:text-pink-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
+                </a>
+              )}
             </div>
 
-            {settings.instagramUrl && (
-              <a
-                href={settings.instagramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="no-print inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 hover:border-[#00A8E8] text-xs font-semibold text-slate-800 transition-colors self-start"
-              >
-                <Instagram className="w-4 h-4 text-[#00A8E8]" />
-                <span>Conheça nosso Instagram</span>
-              </a>
-            )}
-          </div>
+            {(() => {
+              const rawStory = (settings.institutionalStory || '').trim();
+              const splitParagraphs = rawStory.includes('\n')
+                ? rawStory
+                    .split(/\n+/)
+                    .map((p) => p.trim())
+                    .filter(Boolean)
+                : (() => {
+                    const commaIdx = rawStory.indexOf(', evoluímos');
+                    if (commaIdx > 15) {
+                      return [
+                        `${rawStory.slice(0, commaIdx)}.`,
+                        `Na Forza Glass${rawStory.slice(commaIdx + ', evoluímos'.length)}`,
+                      ];
+                    }
+                    return rawStory ? [rawStory] : [];
+                  })();
 
-          <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-            {settings.institutionalStory}
-          </p>
+              const paragraphs =
+                splitParagraphs.length > 1 &&
+                /^nossa hist[oó]ria,?\s*seu projeto\.?$/i.test(splitParagraphs[0])
+                  ? splitParagraphs.slice(1)
+                  : splitParagraphs;
+
+              return (
+                <div className="space-y-4 max-w-[70ch]">
+                  {paragraphs.map((paragraph, pIdx) => (
+                    <p
+                      key={pIdx}
+                      className={
+                        pIdx === 0
+                          ? 'text-base sm:text-[17px] font-medium text-slate-900 leading-relaxed'
+                          : 'text-[15px] text-slate-600 leading-[1.75]'
+                      }
+                    >
+                      {paragraph}
+                    </p>
+                  ))}
+                </div>
+              );
+            })()}
+
+            <div className="pt-6 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-6">
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-[#0077A8]">
+                  Desde 2015 · Tradição Familiar
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Origem na Serralheria Pai e Filho com acompanhamento próximo em cada etapa da obra.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-[#0077A8]">
+                  Acabamento Técnico
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Medição milimétrica, vedação reforçada e execução limpa dentro do prazo combinado.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-[#0077A8]">
+                  Marcas Certificadas
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Parceria oficial com sistemas e vidros temperados de referência nacional.
+                </p>
+              </div>
+            </div>
+          </div>
         </section>
       </main>
 

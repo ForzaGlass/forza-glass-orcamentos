@@ -39,7 +39,7 @@ export function createDefaultWarranties(): ProjectWarrantyItem[] {
 }
 
 export const DEFAULT_INSTITUTIONAL_STORY =
-  'Fundada em 2015 como Serralheria Pai e Filho, evoluímos para a Forza Glass unindo o compromisso familiar de quem acompanha cada obra de perto com acabamento técnico de alto padrão, precisão em vidros temperados e parceria exclusiva com as marcas líderes do mercado.';
+  'A Forza Glass nasceu em 2015 como Serralheria Pai e Filho, mantendo o compromisso familiar de quem acompanha cada obra de perto.\n\nHoje unimos essa dedicação ao acabamento técnico de alto padrão, precisão em vidros temperados e parceria exclusiva com as marcas líderes do mercado.';
 
 export const DEFAULT_SETTINGS: ForzaSettings = {
   companyName: 'Forza Glass',
