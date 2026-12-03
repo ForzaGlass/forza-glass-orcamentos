@@ -31,6 +31,8 @@ import {
 } from '../utils/calculations';
 import { filterCatalogProducts, filterGlassTypes } from '../utils/search';
 import { uploadImageAsset } from '../services/supabaseClient';
+import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
+import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
 import { BrandMark, ProductImage } from './BrandVisuals';
 import { SearchableSelect } from './SearchableSelect';
 
@@ -73,6 +75,18 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<CatalogTab>('products');
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+  const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
+    useActionFeedback(950);
+  const {
+    pulsingKey: pulsingDeleteKey,
+    pending: pendingDelete,
+    requestDelete,
+    cancelDelete,
+    clearPending: clearPendingDelete,
+  } = useDeleteConfirmation<{
+    kind: 'product' | 'brand' | 'glass' | 'color' | 'leftover';
+    id: string;
+  }>();
 
   // Brand form state
   const [editingBrand, setEditingBrand] = useState<PartnerBrand | null>(null);
@@ -139,6 +153,8 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
       logoUrl: brandLogo,
       certificationSeal: brandSeal.trim(),
     });
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('save-brand');
     resetBrandForm();
   };
 
@@ -194,6 +210,8 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
       isRawUnpainted: prodIsRawUnpainted,
       isPremium: prodIsPremium,
     });
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('save-product');
     resetProductForm();
   };
 
@@ -231,6 +249,8 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
       pricePerM2: Math.max(0, Number(glassPrice) || 0),
       brandId: glassBrandId || null,
     });
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('add-glass');
     setGlassName('');
     setGlassPrice('');
     setGlassBrandId('');
@@ -244,7 +264,32 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
       name: colorName.trim(),
       hexCode: colorHex,
     });
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('add-color');
     setColorName('');
+  };
+
+  const handleConfirmPendingDelete = () => {
+    if (!pendingDelete) return;
+    switch (pendingDelete.payload.kind) {
+      case 'product':
+        onDeleteProduct(pendingDelete.payload.id);
+        break;
+      case 'brand':
+        onDeleteBrand(pendingDelete.payload.id);
+        break;
+      case 'glass':
+        onDeleteGlassType(pendingDelete.payload.id);
+        break;
+      case 'color':
+        onDeleteFinishColor(pendingDelete.payload.id);
+        break;
+      case 'leftover':
+        onDeleteLeftover(pendingDelete.payload.id);
+        break;
+    }
+    triggerHapticFeedback('light');
+    clearPendingDelete();
   };
 
   const handleAddLeftover = (e: React.FormEvent) => {
@@ -256,6 +301,8 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
 
     const productName = selectedProd ? selectedProd.name : leftCustomProduct.trim();
     if (!productName) return;
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('add-leftover');
 
     onSaveLeftover({
       id: `left-${Date.now()}`,
@@ -657,9 +704,22 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-sm font-semibold transition-colors cursor-pointer"
+              className={`w-full py-2.5 px-4 min-h-[44px] rounded-xl text-white text-sm font-semibold transition-colors cursor-pointer inline-flex items-center justify-center gap-2 ${
+                activeFeedbackKey === 'save-product'
+                  ? 'bg-[#008EC4] animate-forza-pulse'
+                  : 'bg-[#00A8E8] hover:bg-[#0093CC]'
+              }`}
             >
-              {editingProductId ? 'Atualizar Produto' : 'Salvar no Catálogo'}
+              {activeFeedbackKey === 'save-product' ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Produto Salvo!</span>
+                </>
+              ) : editingProductId ? (
+                'Atualizar Produto'
+              ) : (
+                'Salvar no Catálogo'
+              )}
             </button>
           </form>
 
@@ -761,9 +821,19 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onDeleteProduct(product.id)}
+                              onClick={() =>
+                                requestDelete({
+                                  key: `product-${product.id}`,
+                                  itemName: product.name,
+                                  payload: { kind: 'product', id: product.id },
+                                })
+                              }
                               aria-label={`Excluir ${product.name}`}
-                              className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-200 cursor-pointer"
+                              className={`p-1.5 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                                pulsingDeleteKey === `product-${product.id}`
+                                  ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                                  : 'border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200'
+                              }`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -859,9 +929,22 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-sm font-semibold transition-colors cursor-pointer"
+              className={`w-full py-2.5 px-4 min-h-[44px] rounded-xl text-white text-sm font-semibold transition-colors cursor-pointer inline-flex items-center justify-center gap-2 ${
+                activeFeedbackKey === 'save-brand'
+                  ? 'bg-[#008EC4] animate-forza-pulse'
+                  : 'bg-[#00A8E8] hover:bg-[#0093CC]'
+              }`}
             >
-              {editingBrand ? 'Atualizar Marca' : 'Cadastrar Marca'}
+              {activeFeedbackKey === 'save-brand' ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Marca Salva!</span>
+                </>
+              ) : editingBrand ? (
+                'Atualizar Marca'
+              ) : (
+                'Cadastrar Marca'
+              )}
             </button>
           </form>
 
@@ -896,9 +979,19 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onDeleteBrand(brand.id)}
+                    onClick={() =>
+                      requestDelete({
+                        key: `brand-${brand.id}`,
+                        itemName: brand.name,
+                        payload: { kind: 'brand', id: brand.id },
+                      })
+                    }
                     aria-label={`Excluir marca ${brand.name}`}
-                    className="p-2 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-200 cursor-pointer"
+                    className={`p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                      pulsingDeleteKey === `brand-${brand.id}`
+                        ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                        : 'border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200'
+                    }`}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -966,9 +1059,20 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
               </select>
               <button
                 type="submit"
-                className="sm:col-span-4 py-2 px-3 rounded-lg bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold cursor-pointer"
+                className={`sm:col-span-4 py-2 px-3 min-h-[40px] rounded-lg text-white text-xs font-semibold cursor-pointer transition-colors inline-flex items-center justify-center gap-1.5 ${
+                  activeFeedbackKey === 'add-glass'
+                    ? 'bg-[#008EC4] animate-forza-pulse'
+                    : 'bg-[#00A8E8] hover:bg-[#0093CC]'
+                }`}
               >
-                Adicionar Vidro
+                {activeFeedbackKey === 'add-glass' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Vidro Adicionado!</span>
+                  </>
+                ) : (
+                  'Adicionar Vidro'
+                )}
               </button>
             </form>
 
@@ -1055,9 +1159,19 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                         <span className="text-xs text-slate-400">/m²</span>
                         <button
                           type="button"
-                          onClick={() => onDeleteGlassType(g.id)}
+                          onClick={() =>
+                            requestDelete({
+                              key: `glass-${g.id}`,
+                              itemName: g.name,
+                              payload: { kind: 'glass', id: g.id },
+                            })
+                          }
                           aria-label={`Remover vidro ${g.name}`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                          className={`p-1.5 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                            pulsingDeleteKey === `glass-${g.id}`
+                              ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                              : 'border-transparent text-slate-400 hover:text-rose-600'
+                          }`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1097,9 +1211,20 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
               />
               <button
                 type="submit"
-                className="py-2 px-3 rounded-lg bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold cursor-pointer"
+                className={`py-2 px-3 min-h-[40px] rounded-lg text-white text-xs font-semibold cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                  activeFeedbackKey === 'add-color'
+                    ? 'bg-[#008EC4] animate-forza-pulse'
+                    : 'bg-[#00A8E8] hover:bg-[#0093CC]'
+                }`}
               >
-                Adicionar
+                {activeFeedbackKey === 'add-color' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Adicionada!</span>
+                  </>
+                ) : (
+                  'Adicionar'
+                )}
               </button>
             </form>
 
@@ -1115,9 +1240,19 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onDeleteFinishColor(c.id)}
+                    onClick={() =>
+                      requestDelete({
+                        key: `color-${c.id}`,
+                        itemName: c.name,
+                        payload: { kind: 'color', id: c.id },
+                      })
+                    }
                     aria-label={`Remover cor ${c.name}`}
-                    className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                    className={`p-1.5 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                      pulsingDeleteKey === `color-${c.id}`
+                        ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                        : 'border-transparent text-slate-400 hover:text-rose-600'
+                    }`}
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -1217,10 +1352,23 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
 
             <button
               type="submit"
-              className="w-full py-2.5 px-4 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              className={`w-full py-2.5 px-4 min-h-[44px] rounded-xl text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                activeFeedbackKey === 'add-leftover'
+                  ? 'bg-[#008EC4] animate-forza-pulse'
+                  : 'bg-[#00A8E8] hover:bg-[#0093CC]'
+              }`}
             >
-              <Plus className="w-4 h-4" />
-              <span>Adicionar ao Estoque</span>
+              {activeFeedbackKey === 'add-leftover' ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Sobra Adicionada!</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  <span>Adicionar ao Estoque</span>
+                </>
+              )}
             </button>
           </form>
 
@@ -1266,9 +1414,19 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => onDeleteLeftover(item.id)}
+                        onClick={() =>
+                          requestDelete({
+                            key: `leftover-${item.id}`,
+                            itemName: `${item.productName} (${formatMeters(item.lengthMeters)})`,
+                            payload: { kind: 'leftover', id: item.id },
+                          })
+                        }
                         aria-label={`Remover sobra de ${item.productName}`}
-                        className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-200 cursor-pointer"
+                        className={`p-1.5 min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                          pulsingDeleteKey === `leftover-${item.id}`
+                            ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                            : 'border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200'
+                        }`}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -1280,6 +1438,15 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(pendingDelete)}
+        title="Excluir registro?"
+        itemName={pendingDelete?.itemName ?? ''}
+        description="Tem certeza que vai excluir este registro do catálogo/estoque? Essa ação não poderá ser desfeita."
+        onCancel={cancelDelete}
+        onConfirm={handleConfirmPendingDelete}
+      />
     </div>
   );
 };

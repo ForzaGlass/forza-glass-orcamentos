@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -20,11 +20,18 @@ import {
   ShieldCheck,
   ChevronDown,
   Layers,
+  Clock,
+  Loader2,
+  UserCheck,
+  Wallet,
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
   QUOTE_STATUSES,
   type CatalogProduct,
+  type ClientRecord,
+  type DepositMode,
+  type DepositStatus,
   type FinishColor,
   type ForzaSettings,
   type GlassCurtainConfig,
@@ -39,6 +46,7 @@ import {
   type ProjectWarrantyItem,
   type Quote,
   type QuoteItem,
+  type QuotePaymentTerms,
   type QuoteStatus,
   type WarrantyUnit,
 } from '../types/forza';
@@ -53,6 +61,8 @@ import {
   evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
   formatAreaM2,
+  formatCep,
+  formatCpfCnpj,
   formatCurrencyBRL,
   formatEstimatedSheetDimensions,
   formatFloorLevelLabel,
@@ -60,18 +70,26 @@ import {
   formatMeters,
   formatWarrantyDuration,
   isPremiumPartnerBrand,
+  isValidCep,
   mapCurtainLayoutToShape,
+  normalizeCepDigits,
   parseDecimalInput,
   resolveGlassCurtainSummary,
   roundCurrency,
 } from '../utils/calculations';
-import { createDefaultWarranties } from '../data/seedData';
+import { lookupAddressByCep } from '../utils/viacep';
+import {
+  createDefaultWarranties,
+  DEFAULT_PROJECT_WARRANTIES,
+} from '../data/seedData';
 import {
   buildClientProposalUrl,
   buildClientWhatsAppUrl,
   buildInternalSummaryText,
   buildInternalSummaryWhatsAppUrl,
 } from '../utils/whatsapp';
+import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
+import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
 import { SearchableSelect } from './SearchableSelect';
 import { BrandMark } from './BrandVisuals';
 import { Cortina3DPreview } from './Cortina3DPreview';
@@ -79,6 +97,8 @@ import { CurtainGlassAlertBadge } from './CurtainGlassAlertBadge';
 
 interface QuoteBuilderProps {
   initialQuote: Quote | null;
+  initialClient?: ClientRecord | null;
+  clients?: ClientRecord[];
   settings: ForzaSettings;
   brands: PartnerBrand[];
   products: CatalogProduct[];
@@ -106,6 +126,8 @@ function defaultVisitDatetime(): string {
 
 export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   initialQuote,
+  initialClient = null,
+  clients = [],
   settings,
   brands,
   products,
@@ -129,12 +151,33 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [status, setStatus] = useState<QuoteStatus>(
     initialQuote?.status ?? 'Orçamento Enviado'
   );
-  const [clientName, setClientName] = useState(initialQuote?.clientName ?? '');
-  const [clientPhone, setClientPhone] = useState(initialQuote?.clientPhone ?? '');
-  const [clientAddress, setClientAddress] = useState(initialQuote?.clientAddress ?? '');
+  const [selectedClientId, setSelectedClientId] = useState('');
+  const [clientName, setClientName] = useState(
+    initialQuote?.clientName ?? initialClient?.name ?? ''
+  );
+  const [clientDocument, setClientDocument] = useState(
+    initialQuote?.clientDocument ?? initialClient?.document ?? ''
+  );
+  const [clientPhone, setClientPhone] = useState(
+    initialQuote?.clientPhone ?? initialClient?.phone ?? ''
+  );
+  const [clientZipCode, setClientZipCode] = useState(
+    initialQuote?.clientZipCode ?? initialClient?.cep ?? ''
+  );
+  const [clientAddress, setClientAddress] = useState(
+    initialQuote?.clientAddress ?? initialClient?.address ?? ''
+  );
+  const [cepLoading, setCepLoading] = useState(false);
+  const [cepFeedback, setCepFeedback] = useState('');
+
   const [visitDatetime, setVisitDatetime] = useState(
     initialQuote?.visitDatetime ?? defaultVisitDatetime()
   );
+  const [executionDeadline, setExecutionDeadline] = useState(
+    initialQuote?.executionDeadline || '15 dias úteis'
+  );
+  const [editingDeadline, setEditingDeadline] = useState(false);
+
   const [validityDays, setValidityDays] = useState(
     initialQuote?.validityDays ?? settings.defaultValidityDays
   );
@@ -151,6 +194,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '');
   const [customName, setCustomName] = useState('');
   const [customCategory, setCustomCategory] = useState<ProductCategory>('Outro');
+  const [customBrandId, setCustomBrandId] = useState('');
   const [customBrandName, setCustomBrandName] = useState('');
   const [customDiff, setCustomDiff] = useState('');
   const [customAllow3m, setCustomAllow3m] = useState(true);
@@ -158,6 +202,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [customAllow6m, setCustomAllow6m] = useState(true);
   const [customCost6m, setCustomCost6m] = useState('410');
   const [customExtraCost, setCustomExtraCost] = useState('0');
+  const [manualKitCostInput, setManualKitCostInput] = useState('');
+  const [itemLaborCostInput, setItemLaborCostInput] = useState('');
   const [customIsRawUnpainted, setCustomIsRawUnpainted] = useState(false);
   const [itemIsPremium, setItemIsPremium] = useState<boolean>(() => {
     const firstProd = products[0];
@@ -202,12 +248,42 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       : createDefaultWarranties()
   );
 
-  // Internal expenses & profit (all string inputs supporting comma and dot)
-  const [laborInstallationInput, setLaborInstallationInput] = useState<string>(() =>
-    initialQuote?.internalCosts.laborInstallationCost
-      ? String(initialQuote.internalCosts.laborInstallationCost)
-      : ''
+  // Payment Terms / Sinal & Restante
+  const [depositEnabled, setDepositEnabled] = useState<boolean>(
+    initialQuote?.paymentTerms?.depositEnabled ?? false
   );
+  const [depositMode, setDepositMode] = useState<DepositMode>(
+    initialQuote?.paymentTerms?.depositMode ?? 'percent'
+  );
+  const [depositValueInput, setDepositValueInput] = useState<string>(() =>
+    initialQuote?.paymentTerms?.depositValue !== undefined
+      ? String(initialQuote.paymentTerms.depositValue).replace('.', ',')
+      : '50'
+  );
+  const [depositStatus, setDepositStatus] = useState<DepositStatus>(
+    initialQuote?.paymentTerms?.depositStatus ?? 'a_pagar'
+  );
+  const [depositPaidDate, setDepositPaidDate] = useState<string>(
+    initialQuote?.paymentTerms?.depositPaidDate ?? ''
+  );
+  const [allowRemainingInstallments, setAllowRemainingInstallments] = useState<boolean>(
+    initialQuote?.paymentTerms?.allowRemainingInstallments ?? true
+  );
+  const [allowRemainingAfterInstallation, setAllowRemainingAfterInstallation] =
+    useState<boolean>(
+      initialQuote?.paymentTerms?.allowRemainingAfterInstallation ?? true
+    );
+
+  // Internal expenses & profit (all string inputs supporting comma and dot)
+  // Note: When editing an existing quote with generalLaborCost defined, use generalLaborCost so itemsLaborCost isn't double-counted.
+  const [laborInstallationInput, setLaborInstallationInput] = useState<string>(() => {
+    if (!initialQuote) return '';
+    const general =
+      initialQuote.internalCosts.generalLaborCost !== undefined
+        ? initialQuote.internalCosts.generalLaborCost
+        : initialQuote.internalCosts.laborInstallationCost ?? 0;
+    return general > 0 ? String(general).replace('.', ',') : '';
+  });
   const [insumosPercentInput, setInsumosPercentInput] = useState<string>(() =>
     initialQuote ? String(initialQuote.internalCosts.insumosPercent ?? 0) : '0'
   );
@@ -253,11 +329,48 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [reverseTargetPrice, setReverseTargetPrice] = useState('');
   const [reverseMethod, setReverseMethod] = useState<string>('pix');
 
-  // Feedback states
+  // Feedback & tactile confirmation states
   const [formError, setFormError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [showInternalTextModal, setShowInternalTextModal] = useState(false);
+  const [showWarrantyMenu, setShowWarrantyMenu] = useState(false);
+  const warrantyMenuRef = useRef<HTMLDivElement | null>(null);
+  const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
+    useActionFeedback(950);
+  const {
+    pulsingKey: pulsingDeleteKey,
+    pending: pendingDelete,
+    requestDelete,
+    cancelDelete,
+    clearPending: clearPendingDelete,
+  } = useDeleteConfirmation<
+    | { kind: 'item'; id: string }
+    | { kind: 'warranty'; id: string }
+  >();
+
+  useEffect(() => {
+    if (!showWarrantyMenu) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        warrantyMenuRef.current &&
+        !warrantyMenuRef.current.contains(event.target as Node)
+      ) {
+        setShowWarrantyMenu(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowWarrantyMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showWarrantyMenu]);
 
   const usedLeftoverIds = useMemo(
     () => items.map((i) => i.reusedLeftoverId).filter((x): x is string => Boolean(x)),
@@ -279,9 +392,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       itemMode === 'catalog'
         ? products.find((p) => p.id === selectedProductId)
         : undefined;
+    const customSelectedBrand =
+      itemMode === 'custom' && customBrandId && customBrandId !== '__other__'
+        ? brands.find((b) => b.id === customBrandId)
+        : undefined;
     const brand = prod?.brandId
       ? brands.find((b) => b.id === prod.brandId)
-      : undefined;
+      : customSelectedBrand;
     const activeCategory = prod ? prod.category : customCategory;
     const isGlassCurtain = activeCategory === 'Cortina de Vidro';
 
@@ -319,7 +436,16 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     const cost3m = prod ? prod.cost3m : parseDecimalInput(customCost3m);
     const allow6m = prod ? prod.allow6m : customAllow6m;
     const cost6m = prod ? prod.cost6m : parseDecimalInput(customCost6m);
+    const manualKitCost =
+      manualKitCostInput.trim() !== ''
+        ? parseDecimalInput(manualKitCostInput)
+        : null;
+    const catalogMissingKitPrice =
+      Boolean(prod) &&
+      (!prod?.allow3m || (prod?.cost3m ?? 0) <= 0) &&
+      (!prod?.allow6m || (prod?.cost6m ?? 0) <= 0);
     const extraCost = parseDecimalInput(customExtraCost);
+    const itemLaborCost = parseDecimalInput(itemLaborCostInput);
     const manualTotalCost =
       manualItemTotalInput.trim() !== ''
         ? parseDecimalInput(manualItemTotalInput)
@@ -360,8 +486,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       sheetCount,
       quantity: qty,
       glassPricePerM2: glassPrice,
+      manualKitCost,
       extraMaterialCost: extraCost,
       manualTotalCost,
+      laborCost: itemLaborCost,
       cutPlan,
       glassCurtainConfig,
     });
@@ -409,7 +537,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       cost3m,
       allow6m,
       cost6m,
+      manualKitCost,
+      catalogMissingKitPrice,
       extraCost,
+      itemLaborCost,
       manualTotalCost,
       isRawUnpainted,
       cutPlan,
@@ -433,10 +564,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     products,
     selectedProductId,
     customCategory,
+    customBrandId,
     brands,
     glassTypes,
     selectedGlassId,
     customGlassPrice,
+    manualKitCostInput,
+    itemLaborCostInput,
     manualItemTotalInput,
     editingItemId,
     editingReusedLeftoverId,
@@ -457,6 +591,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setEditingItemId(null);
     setEditingReusedLeftoverId(null);
     setCustomGlassPrice('');
+    setManualKitCostInput('');
+    setItemLaborCostInput('');
     setCustomExtraCost('0');
     setManualItemTotalInput('');
   };
@@ -479,7 +615,24 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setItemMode('custom');
       setCustomName(item.productName);
       setCustomCategory(item.category);
-      setCustomBrandName(item.brandName ?? '');
+      if (item.brandId && brands.some((b) => b.id === item.brandId)) {
+        setCustomBrandId(item.brandId);
+        setCustomBrandName('');
+      } else if (item.brandName) {
+        const matchedByName = brands.find(
+          (b) => b.name.toLowerCase() === item.brandName.trim().toLowerCase()
+        );
+        if (matchedByName) {
+          setCustomBrandId(matchedByName.id);
+          setCustomBrandName('');
+        } else {
+          setCustomBrandId('__other__');
+          setCustomBrandName(item.brandName);
+        }
+      } else {
+        setCustomBrandId('');
+        setCustomBrandName('');
+      }
       setCustomDiff(item.technicalDifferentials ?? '');
       setCustomAllow3m(item.allow3m);
       setCustomCost3m(toComma(item.cost3m));
@@ -487,6 +640,15 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setCustomCost6m(toComma(item.cost6m));
       setCustomIsRawUnpainted(Boolean(item.isRawUnpainted));
     }
+
+    setManualKitCostInput(
+      item.manualKitCost !== null && item.manualKitCost !== undefined
+        ? toComma(item.manualKitCost)
+        : ''
+    );
+    setItemLaborCostInput(
+      item.laborCost && item.laborCost > 0 ? toComma(item.laborCost) : ''
+    );
 
     setItemIsPremium(Boolean(item.isPremium));
     setSelectedColor(item.colorName);
@@ -576,8 +738,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       sheetCount: d.sheetCount,
       quantity: d.qty,
       glassPricePerM2: d.glassPrice,
+      manualKitCost: d.manualKitCost,
       extraMaterialCost: d.extraCost,
       manualTotalCost: d.manualTotalCost,
+      laborCost: d.itemLaborCost,
       cutPlan,
       glassCurtainConfig: d.glassCurtainConfig,
     });
@@ -638,8 +802,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       cost3m: d.cost3m,
       allow6m: d.allow6m,
       cost6m: d.cost6m,
+      manualKitCost: d.manualKitCost,
       extraMaterialCost: d.extraCost,
       manualTotalCost: d.manualTotalCost,
+      laborCost: financials.laborCost,
       isRawUnpainted: d.isRawUnpainted,
       isPremium: itemIsPremium,
       reusedLeftoverId: activeLeftover?.id ?? null,
@@ -649,6 +815,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       totalItemCost: financials.totalItemCost,
     };
 
+    const wasEditing = Boolean(editingItemId);
     if (editingItemId) {
       setItems((prev) =>
         prev.map((it) => (it.id === editingItemId ? nextItem : it))
@@ -661,11 +828,19 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setItems((prev) => [...prev, nextItem]);
     }
 
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback(
+      reusedLeftover ? 'reuse-leftover' : wasEditing ? 'submit-item' : 'submit-item'
+    );
+
     setCustomGlassPrice('');
+    setManualKitCostInput('');
+    setItemLaborCostInput('');
     setCustomExtraCost('0');
     setManualItemTotalInput('');
     if (itemMode === 'custom') {
       setCustomName('');
+      setCustomBrandId('');
       setCustomBrandName('');
       setCustomDiff('');
       setCustomIsRawUnpainted(false);
@@ -694,8 +869,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           sheetCount: item.sheetCount,
           quantity: item.quantity,
           glassPricePerM2: item.glassPricePerM2,
+          manualKitCost: item.manualKitCost,
           extraMaterialCost: item.extraMaterialCost,
           manualTotalCost: item.manualTotalCost,
+          laborCost: item.laborCost,
           cutPlan,
           glassCurtainConfig: item.glassCurtainConfig,
         });
@@ -708,6 +885,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           billedAreaM2: financials.glassMetrics.totalBilledAreaM2,
           glassCost: financials.glassCost,
           kitCost: financials.kitCost,
+          laborCost: financials.laborCost,
           totalItemCost: financials.totalItemCost,
         };
       })
@@ -721,7 +899,16 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     }
   };
 
-  const handleAddWarranty = () => {
+  const missingDefaultWarranties = useMemo(() => {
+    const existingTitles = new Set(
+      warranties.map((w) => w.title.trim().toLowerCase())
+    );
+    return DEFAULT_PROJECT_WARRANTIES.filter(
+      (dw) => !existingTitles.has(dw.title.trim().toLowerCase())
+    );
+  }, [warranties]);
+
+  const handleAddBlankWarranty = () => {
     setWarranties((prev) => [
       ...prev,
       {
@@ -731,6 +918,36 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
         unit: 'Anos',
       },
     ]);
+    setShowWarrantyMenu(false);
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('add-warranty');
+  };
+
+  const handleAddStandardWarranty = (template: ProjectWarrantyItem) => {
+    setWarranties((prev) => [
+      ...prev,
+      {
+        ...template,
+        id: `war-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      },
+    ]);
+    setShowWarrantyMenu(false);
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('add-warranty');
+  };
+
+  const handleRestoreMissingWarranties = () => {
+    if (missingDefaultWarranties.length === 0) return;
+    setWarranties((prev) => [
+      ...prev,
+      ...missingDefaultWarranties.map((template, idx) => ({
+        ...template,
+        id: `war-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      })),
+    ]);
+    setShowWarrantyMenu(false);
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('add-warranty');
   };
 
   const handleUpdateWarranty = (
@@ -744,6 +961,17 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
 
   const handleRemoveWarranty = (id: string) => {
     setWarranties((prev) => prev.filter((w) => w.id !== id));
+  };
+
+  const handleConfirmPendingDelete = () => {
+    if (!pendingDelete) return;
+    if (pendingDelete.payload.kind === 'item') {
+      handleRemoveItem(pendingDelete.payload.id);
+    } else {
+      handleRemoveWarranty(pendingDelete.payload.id);
+    }
+    triggerHapticFeedback('light');
+    clearPendingDelete();
   };
 
   const outsourcedPaintingCost = parseDecimalInput(outsourcedPaintingInput);
@@ -810,6 +1038,64 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     [glassTypes, brands]
   );
 
+  const clientSearchOptions = useMemo(
+    () =>
+      clients.map((c) => ({
+        value: c.id,
+        label: c.name,
+        subtitle: [c.document, c.cep ? `CEP ${c.cep}` : '', c.address]
+          .filter(Boolean)
+          .join(' · '),
+        rightText: c.phone || undefined,
+        searchText: [c.name, c.document, c.phone, c.cep, c.address].join(' '),
+      })),
+    [clients]
+  );
+
+  const runQuoteCepLookup = async (rawCep: string) => {
+    const digits = normalizeCepDigits(rawCep);
+    if (digits.length !== 8) {
+      setCepFeedback('Informe um CEP com 8 dígitos.');
+      return;
+    }
+    setCepLoading(true);
+    setCepFeedback('Buscando endereço...');
+    try {
+      const result = await lookupAddressByCep(digits);
+      if (!result) {
+        setCepFeedback('CEP não encontrado.');
+        return;
+      }
+      setClientAddress(result.formattedAddress);
+      setCepFeedback('Endereço preenchido pelo CEP (adicione número/apto se necessário).');
+    } catch {
+      setCepFeedback('Erro ao consultar CEP. Preencha o endereço manualmente.');
+    } finally {
+      setCepLoading(false);
+    }
+  };
+
+  const paymentTerms: QuotePaymentTerms = useMemo(
+    () => ({
+      depositEnabled,
+      depositMode,
+      depositValue: parseDecimalInput(depositValueInput),
+      depositStatus,
+      depositPaidDate: depositPaidDate.trim() || undefined,
+      allowRemainingInstallments,
+      allowRemainingAfterInstallation,
+    }),
+    [
+      depositEnabled,
+      depositMode,
+      depositValueInput,
+      depositStatus,
+      depositPaidDate,
+      allowRemainingInstallments,
+      allowRemainingAfterInstallation,
+    ]
+  );
+
   const laborInstallationCost = parseDecimalInput(laborInstallationInput);
   const insumosPercent = parseDecimalInput(insumosPercentInput);
   const fuelCost = parseDecimalInput(fuelCostInput);
@@ -847,6 +1133,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
         profitMarginPercent: profitMarginPercentValue,
         profitFixedValue,
         warranties: cleanedWarranties,
+        paymentTerms,
         infinitePayRates: settings.infinitePayRates,
       }),
     [
@@ -864,9 +1151,26 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       profitMarginPercentValue,
       profitFixedValue,
       cleanedWarranties,
+      paymentTerms,
       settings.infinitePayRates,
     ]
   );
+
+  const handleSwitchDepositMode = (nextMode: DepositMode) => {
+    if (nextMode === depositMode) return;
+    const summary = pricing.paymentSummary;
+    if (nextMode === 'fixed') {
+      const amt = summary?.depositAmount ?? 0;
+      setDepositValueInput(amt > 0 ? amt.toFixed(2).replace('.', ',') : '0');
+    } else {
+      const pct =
+        pricing.cashPricePix > 0 && summary
+          ? roundCurrency((summary.depositAmount / pricing.cashPricePix) * 100)
+          : parseDecimalInput(depositValueInput);
+      setDepositValueInput(String(pct).replace('.', ','));
+    }
+    setDepositMode(nextMode);
+  };
 
   const handleSwitchProfitMode = (nextMode: ProfitSimulatorMode) => {
     if (nextMode === profitMode) return;
@@ -912,18 +1216,22 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     status,
     clientName: clientName.trim(),
     clientPhone: clientPhone.trim(),
+    clientZipCode: formatCep(clientZipCode),
     clientAddress: clientAddress.trim(),
-    clientDocument: initialQuote?.clientDocument ?? '',
+    clientDocument: clientDocument.trim() ? formatCpfCnpj(clientDocument) : '',
     visitDatetime,
+    executionDeadline: executionDeadline.trim() || '15 dias úteis',
     validityDays: Math.max(1, validityDays),
     validUntil,
     notes: notes.trim(),
     items,
     warranties: cleanedWarranties,
+    paymentTerms,
     internalCosts,
     pricing,
     stockCommitted: initialQuote?.stockCommitted ?? false,
     approvedAt: initialQuote?.approvedAt ?? null,
+    approvalCode: initialQuote?.approvalCode ?? null,
     createdAt: initialQuote?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
@@ -941,6 +1249,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     }
     const q = buildCurrentQuoteObject();
     await onSaveQuote(q);
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('save-quote');
     setSavedNotice('Orçamento salvo com sucesso!');
     setTimeout(() => setSavedNotice(''), 3000);
   };
@@ -951,6 +1261,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setFormError('Preencha o nome do cliente e adicione ao menos 1 item.');
       return;
     }
+    triggerHapticFeedback('light');
     const q = buildCurrentQuoteObject();
     await onSaveQuote(q);
     onPreviewPublicQuote(q);
@@ -964,10 +1275,12 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     const q = buildCurrentQuoteObject();
     await onSaveQuote(q);
     const link = buildClientProposalUrl(q.publicToken);
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('copy-link');
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2500);
     try {
-      await navigator.clipboard.writeText(link);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2500);
+      await navigator.clipboard?.writeText(link);
     } catch {
       // ignore
     }
@@ -1011,14 +1324,22 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           <button
             type="button"
             onClick={handleCopyClientLink}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:border-[#00A8E8] text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[42px] rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+              copiedLink || activeFeedbackKey === 'copy-link'
+                ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                : 'border-slate-200 bg-white hover:border-[#00A8E8] text-slate-800 transition-colors'
+            }`}
           >
-            {copiedLink ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            {copiedLink || activeFeedbackKey === 'copy-link' ? (
+              <Check className="w-3.5 h-3.5 text-white" />
             ) : (
               <Copy className="w-3.5 h-3.5 text-slate-500" />
             )}
-            <span>{copiedLink ? 'Link Copiado!' : 'Copiar Link'}</span>
+            <span>
+              {copiedLink || activeFeedbackKey === 'copy-link'
+                ? 'Link Copiado!'
+                : 'Copiar Link'}
+            </span>
           </button>
 
           <a
@@ -1026,11 +1347,12 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => {
+              triggerHapticFeedback('light');
               if (clientName.trim() && items.length > 0) {
                 void onSaveQuote(currentSnapshotQuote);
               }
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Enviar Proposta ao Cliente</span>
@@ -1039,7 +1361,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           <button
             type="button"
             onClick={() => setShowInternalTextModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             <MessageSquare className="w-3.5 h-3.5 text-[#00A8E8]" />
             <span>Enviar Resumo Interno (WhatsApp)</span>
@@ -1047,11 +1369,24 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
 
           <button
             type="button"
+            data-save-quote-btn="true"
             onClick={() => handleSave()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] rounded-xl text-white text-xs font-semibold cursor-pointer whitespace-nowrap ${
+              activeFeedbackKey === 'save-quote'
+                ? 'bg-[#0284C7] animate-forza-pulse'
+                : 'bg-[#00A8E8] hover:bg-[#0093CC] transition-colors'
+            }`}
           >
-            <Save className="w-3.5 h-3.5" />
-            <span>Salvar Orçamento</span>
+            {activeFeedbackKey === 'save-quote' ? (
+              <Check className="w-3.5 h-3.5" />
+            ) : (
+              <Save className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {activeFeedbackKey === 'save-quote'
+                ? 'Orçamento Salvo!'
+                : 'Salvar Orçamento'}
+            </span>
           </button>
         </div>
       </div>
@@ -1075,14 +1410,43 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       {/* Main 12-col layout: Left (Client + Items), Right (Internal Financial Engine) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-7 space-y-6">
-          {/* 1. Cliente e Visita Técnica */}
+          {/* 1. Cliente, Visita Técnica e Prazo */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2 className="font-display text-base font-semibold text-slate-900">
-                1. Dados do Cliente & Visita Técnica
+                1. Dados do Cliente, Visita & Prazo
               </h2>
               <span className="font-mono text-xs text-slate-500">{quoteNumber}</span>
             </div>
+
+            {clients.length > 0 && (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                  <UserCheck className="w-3.5 h-3.5 text-[#00A8E8]" />
+                  <span>Preencher com Cliente Salvo (opcional)</span>
+                </div>
+                <SearchableSelect
+                  id="quote-client-picker"
+                  label=""
+                  value={selectedClientId}
+                  onChange={(id) => {
+                    setSelectedClientId(id);
+                    const picked = clients.find((c) => c.id === id);
+                    if (picked) {
+                      setClientName(picked.name);
+                      setClientDocument(picked.document);
+                      setClientPhone(picked.phone);
+                      setClientZipCode(formatCep(picked.cep));
+                      setClientAddress(picked.address);
+                      setCepFeedback('');
+                    }
+                  }}
+                  options={clientSearchOptions}
+                  placeholder="Buscar cliente salvo por nome, CPF/CNPJ ou CEP..."
+                  emptyMessage="Nenhum cliente salvo encontrado."
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -1090,6 +1454,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   Nome do Cliente *
                 </label>
                 <input
+                  id="quote-client-name"
                   type="text"
                   required
                   value={clientName}
@@ -1101,9 +1466,25 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
+                  CPF ou CNPJ
+                </label>
+                <input
+                  id="quote-client-document"
+                  type="text"
+                  inputMode="numeric"
+                  value={clientDocument}
+                  onChange={(e) => setClientDocument(formatCpfCnpj(e.target.value))}
+                  placeholder="000.000.000-00"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
                   Telefone / WhatsApp
                 </label>
                 <input
+                  id="quote-client-phone"
                   type="text"
                   value={clientPhone}
                   onChange={(e) => setClientPhone(e.target.value)}
@@ -1112,17 +1493,124 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  CEP (busca endereço automática)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="quote-client-cep"
+                    type="text"
+                    inputMode="numeric"
+                    value={clientZipCode}
+                    onChange={(e) => {
+                      const formatted = formatCep(e.target.value);
+                      setClientZipCode(formatted);
+                      setCepFeedback('');
+                      if (normalizeCepDigits(formatted).length === 8) {
+                        void runQuoteCepLookup(formatted);
+                      }
+                    }}
+                    placeholder="00000-000"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                  />
+                  <button
+                    type="button"
+                    data-lookup-cep-btn="true"
+                    onClick={() => void runQuoteCepLookup(clientZipCode)}
+                    disabled={cepLoading || !isValidCep(clientZipCode)}
+                    className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:border-[#00A8E8] text-xs font-semibold text-slate-700 disabled:opacity-50 cursor-pointer shrink-0 inline-flex items-center gap-1"
+                  >
+                    {cepLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      'Buscar'
+                    )}
+                  </button>
+                </div>
+                {cepFeedback && (
+                  <span className="text-[11px] text-[#0077A8] mt-0.5 block">
+                    {cepFeedback}
+                  </span>
+                )}
+              </div>
+
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Endereço da Obra
                 </label>
                 <input
+                  id="quote-client-address"
                   type="text"
                   value={clientAddress}
                   onChange={(e) => setClientAddress(e.target.value)}
                   placeholder="Rua, número, complemento, bairro e cidade"
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
                 />
+              </div>
+
+              {/* Prazo de Execução com botão para alterar */}
+              <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <Clock className="w-4 h-4 text-[#00A8E8] shrink-0" />
+                    <div>
+                      <span className="text-slate-500 font-medium">
+                        Prazo de Execução / Instalação:{' '}
+                      </span>
+                      <strong
+                        data-execution-deadline-display="true"
+                        className="text-slate-900"
+                      >
+                        {executionDeadline || '15 dias úteis'}
+                      </strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-toggle-deadline-btn="true"
+                    onClick={() => setEditingDeadline((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-[#00A8E8] text-xs font-semibold text-slate-800 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3 text-[#00A8E8]" />
+                    <span>{editingDeadline ? 'Concluir Prazo' : 'Alterar Prazo'}</span>
+                  </button>
+                </div>
+
+                {editingDeadline && (
+                  <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        '10 dias úteis',
+                        '15 dias úteis',
+                        '20 dias úteis',
+                        '25 dias úteis',
+                        '30 dias corridos',
+                      ].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setExecutionDeadline(preset)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                            executionDeadline === preset
+                              ? 'bg-[#00A8E8] border-[#00A8E8] text-white'
+                              : 'bg-white border-slate-200 text-slate-700 hover:border-[#00A8E8]'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      id="quote-execution-deadline-input"
+                      type="text"
+                      value={executionDeadline}
+                      onChange={(e) => setExecutionDeadline(e.target.value)}
+                      placeholder="Ex: 15 dias úteis após conferência técnica"
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-12 gap-3">
@@ -1263,7 +1751,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     type="button"
                     onClick={() => {
                       setItemMode('custom');
-                      setItemIsPremium(isPremiumPartnerBrand(customBrandName));
+                      const selectedBrand =
+                        customBrandId && customBrandId !== '__other__'
+                          ? brands.find((b) => b.id === customBrandId)
+                          : undefined;
+                      setItemIsPremium(
+                        isPremiumPartnerBrand(selectedBrand?.name ?? customBrandName)
+                      );
                     }}
                     className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                       itemMode === 'custom'
@@ -1306,6 +1800,18 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     </span>
                   </div>
                 )}
+                {draftItemPreview.catalogMissingKitPrice &&
+                  draftItemPreview.manualKitCost === null && (
+                    <div
+                      data-missing-kit-hint="true"
+                      className="flex items-center gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900"
+                    >
+                      <span>
+                        Produto cadastrado sem valor de kit — informe o{' '}
+                        <strong>Valor do Kit (R$)</strong> abaixo para incluir o preço neste orçamento.
+                      </span>
+                    </div>
+                  )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
@@ -1314,6 +1820,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     Nome do Item Personalizado *
                   </label>
                   <input
+                    id="quote-custom-name-input"
                     type="text"
                     value={customName}
                     onChange={(e) => setCustomName(e.target.value)}
@@ -1322,23 +1829,92 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Marca / Linha (opcional)
+                  <label
+                    htmlFor="quote-custom-brand-select"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Marca Trabalhada (com logo & selo)
                   </label>
-                  <input
-                    type="text"
-                    value={customBrandName}
+                  <select
+                    id="quote-custom-brand-select"
+                    value={customBrandId}
                     onChange={(e) => {
-                      const nextBrand = e.target.value;
-                      setCustomBrandName(nextBrand);
-                      if (isPremiumPartnerBrand(nextBrand)) {
-                        setItemIsPremium(true);
+                      const nextId = e.target.value;
+                      setCustomBrandId(nextId);
+                      if (nextId && nextId !== '__other__') {
+                        const matched = brands.find((b) => b.id === nextId);
+                        setCustomBrandName('');
+                        if (matched) {
+                          setItemIsPremium(isPremiumPartnerBrand(matched.name));
+                        }
+                      } else if (nextId === '') {
+                        setCustomBrandName('');
+                        setItemIsPremium(false);
                       }
                     }}
-                    placeholder="Ex: AL Indústria ou Olgacolor"
                     className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
-                  />
+                  >
+                    <option value="">Sem marca específica</option>
+                    {brands.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                    <option value="__other__">Outra marca (digitar manualmente)</option>
+                  </select>
                 </div>
+
+                {customBrandId === '__other__' && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Nome da Marca Personalizada
+                    </label>
+                    <input
+                      type="text"
+                      value={customBrandName}
+                      onChange={(e) => {
+                        const nextBrand = e.target.value;
+                        setCustomBrandName(nextBrand);
+                        if (isPremiumPartnerBrand(nextBrand)) {
+                          setItemIsPremium(true);
+                        }
+                      }}
+                      placeholder="Ex: Outra fabricante"
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                )}
+
+                {customBrandId &&
+                  customBrandId !== '__other__' &&
+                  (() => {
+                    const matched = brands.find((b) => b.id === customBrandId);
+                    if (!matched) return null;
+                    return (
+                      <div
+                        data-custom-brand-seal-preview="true"
+                        className="sm:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-[#00A8E8]/35 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900">
+                            Marca vinculada: {matched.name}
+                          </span>
+                          {matched.certificationSeal && (
+                            <p className="text-[11px] text-slate-600 mt-0.5">
+                              {matched.certificationSeal}
+                            </p>
+                          )}
+                        </div>
+                        <div className="shrink-0">
+                          <BrandMark
+                            name={matched.name}
+                            logoUrl={matched.logoUrl}
+                            size="sm"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Categoria
@@ -1464,8 +2040,36 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </div>
               </div>
 
-              {/* Per-item glass m² override + extra cost + direct total value override */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50/70 border border-slate-200 items-end">
+              {/* Per-item kit cost override + glass m² override + extra cost + per-item labor + direct total value override */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50/70 border border-slate-200 items-end">
+                <div>
+                  <label
+                    htmlFor="quote-manual-kit-input"
+                    className="block text-[11px] font-medium text-slate-700 mb-1"
+                  >
+                    Valor do Kit (R$)
+                  </label>
+                  <input
+                    id="quote-manual-kit-input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder={
+                      draftItemPreview.catalogMissingKitPrice
+                        ? 'Sem preço no catálogo'
+                        : 'Automático (3m/6m)'
+                    }
+                    value={manualKitCostInput}
+                    onChange={(e) =>
+                      setManualKitCostInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                    }
+                    className={`w-full px-3 py-2 text-sm font-mono bg-white border rounded-lg ${
+                      draftItemPreview.catalogMissingKitPrice &&
+                      manualKitCostInput.trim() === ''
+                        ? 'border-amber-400'
+                        : 'border-slate-200'
+                    }`}
+                  />
+                </div>
                 <div>
                   <label
                     htmlFor="quote-custom-glass-price-input"
@@ -1491,6 +2095,25 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </div>
                 <div>
                   <label
+                    htmlFor="quote-item-labor-input"
+                    className="block text-[11px] font-medium text-slate-700 mb-1"
+                  >
+                    Mão de Obra do Produto (R$)
+                  </label>
+                  <input
+                    id="quote-item-labor-input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    value={itemLaborCostInput}
+                    onChange={(e) =>
+                      setItemLaborCostInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label
                     htmlFor="quote-item-extra-cost-input"
                     className="block text-[11px] font-medium text-slate-700 mb-1"
                   >
@@ -1508,12 +2131,12 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2 lg:col-span-2">
                   <label
                     htmlFor="quote-manual-total-input"
                     className="block text-[11px] font-medium text-slate-700 mb-1"
                   >
-                    Valor Manual Total (R$)
+                    Valor Manual Total Materiais (R$)
                   </label>
                   <input
                     id="quote-manual-total-input"
@@ -2077,13 +2700,24 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-slate-800">
-                      Kit Alumínio (
-                      {formatKitVarasLabel(
-                        draftItemPreview.cutPlan,
-                        draftItemPreview.qty
+                      {draftItemPreview.financials.isManualKitOverride ? (
+                        <>
+                          Kit Alumínio (Valor manual informado
+                          {draftItemPreview.qty > 1 ? ` × ${draftItemPreview.qty} un.` : ''}
+                          {draftItemPreview.extraCost > 0 ? ' + Extras' : ''}
+                          ):
+                        </>
+                      ) : (
+                        <>
+                          Kit Alumínio (
+                          {formatKitVarasLabel(
+                            draftItemPreview.cutPlan,
+                            draftItemPreview.qty
+                          )}
+                          {draftItemPreview.extraCost > 0 ? ' + Extras' : ''}
+                          ):
+                        </>
                       )}
-                      {draftItemPreview.extraCost > 0 ? ' + Extras' : ''}
-                      ):
                     </span>
                     <span className="font-mono font-bold text-slate-900 tabular-nums">
                       {formatCurrencyBRL(draftItemPreview.financials.kitCost)}
@@ -2148,13 +2782,24 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   </div>
                 </div>
 
+                {draftItemPreview.financials.laborCost > 0 && (
+                  <div className="bg-white border border-slate-200/90 rounded-lg px-3 py-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Mão de Obra deste Produto:
+                    </span>
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatCurrencyBRL(draftItemPreview.financials.laborCost)}
+                    </span>
+                  </div>
+                )}
+
                 {/* Custo Total do Item em Destaque */}
                 <div
                   data-calc-total-row="true"
                   className="rounded-lg bg-[#111827] text-white px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
                 >
                   <span className="text-xs font-bold tracking-tight flex items-center gap-2">
-                    <span>Custo Total do Item:</span>
+                    <span>Custo Total Materiais (Kit + Vidro):</span>
                     {draftItemPreview.financials.isManualOverride && (
                       <span className="px-1.5 py-0.5 rounded bg-[#00A8E8]/20 text-[#00A8E8] text-[10px] font-semibold">
                         Valor Manual
@@ -2182,9 +2827,15 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   <button
                     type="button"
                     onClick={() => handleAddItem(draftItemPreview.compatible[0])}
-                    className="px-3 py-1.5 rounded-lg bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    className={`px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      activeFeedbackKey === 'reuse-leftover'
+                        ? 'bg-[#008EC4] text-white animate-forza-pulse'
+                        : 'bg-[#00A8E8] hover:bg-[#0093CC] text-white'
+                    }`}
                   >
-                    {editingItemId
+                    {activeFeedbackKey === 'reuse-leftover'
+                      ? 'Sobra Adicionada!'
+                      : editingItemId
                       ? 'Salvar Reutilizando Sobra'
                       : 'Adicionar Reutilizando Sobra'}
                   </button>
@@ -2196,7 +2847,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   <button
                     type="button"
                     onClick={handleCancelEditItem}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[44px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                     <span>Cancelar Edição</span>
@@ -2206,20 +2857,29 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   type="button"
                   data-submit-item-btn="true"
                   onClick={() => handleAddItem()}
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-white text-xs font-semibold cursor-pointer ${
-                    editingItemId
-                      ? 'bg-[#00A8E8] hover:bg-[#0093CC]'
-                      : 'bg-slate-900 hover:bg-slate-800'
+                  className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    activeFeedbackKey === 'submit-item'
+                      ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                      : editingItemId
+                      ? 'bg-slate-900 border-slate-900 hover:bg-slate-800 text-white transition-colors'
+                      : 'bg-white border-slate-300 hover:border-[#00A8E8] hover:text-[#0077A8] text-slate-900 transition-colors'
                   }`}
                 >
-                  {editingItemId ? (
+                  {activeFeedbackKey === 'submit-item' ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>
+                        {editingItemId ? 'Alterações Salvas!' : 'Produto Adicionado!'}
+                      </span>
+                    </>
+                  ) : editingItemId ? (
                     <>
                       <Check className="w-3.5 h-3.5" />
                       <span>Salvar Alterações do Item</span>
                     </>
                   ) : (
                     <>
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-3.5 h-3.5 text-[#00A8E8]" />
                       <span>Adicionar Item ao Orçamento</span>
                     </>
                   )}
@@ -2356,6 +3016,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                                 item.kitCost ??
                                   Math.max(0, item.totalItemCost - item.glassCost)
                               )}
+                              {(item.laborCost ?? 0) > 0 &&
+                                ` · M.O. ${formatCurrencyBRL(item.laborCost ?? 0)}`}
                             </div>
                           </div>
                           <button
@@ -2370,10 +3032,21 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleRemoveItem(item.id)}
+                            data-remove-item-btn={idx}
+                            onClick={() =>
+                              requestDelete({
+                                key: `item-${item.id}`,
+                                itemName: item.productName,
+                                payload: { kind: 'item', id: item.id },
+                              })
+                            }
                             aria-label={`Remover item ${item.productName}`}
                             title="Remover item"
-                            className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 cursor-pointer"
+                            className={`p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                              pulsingDeleteKey === `item-${item.id}`
+                                ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                                : 'border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200'
+                            }`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -2441,14 +3114,111 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   Exibidas para o cliente na proposta comercial e no PDF.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleAddWarranty}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-100 border border-[#00A8E8]/40 text-xs font-semibold text-[#0077A8] cursor-pointer self-start sm:self-auto"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Adicionar Garantia</span>
-              </button>
+              <div ref={warrantyMenuRef} className="relative self-start sm:self-auto">
+                <button
+                  type="button"
+                  data-add-warranty-btn="true"
+                  aria-expanded={showWarrantyMenu}
+                  onClick={() => {
+                    triggerHapticFeedback('light');
+                    setShowWarrantyMenu((prev) => !prev);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    activeFeedbackKey === 'add-warranty'
+                      ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                      : 'bg-white border-slate-300 hover:border-[#00A8E8] text-slate-800 transition-colors'
+                  }`}
+                >
+                  {activeFeedbackKey === 'add-warranty' ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5 text-[#00A8E8]" />
+                  )}
+                  <span>
+                    {activeFeedbackKey === 'add-warranty'
+                      ? 'Garantia Adicionada!'
+                      : 'Adicionar Garantia'}
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      showWarrantyMenu ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {showWarrantyMenu && (
+                  <div
+                    data-warranty-picker-menu="true"
+                    role="menu"
+                    className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-72 sm:w-80 rounded-xl bg-white border border-slate-200 shadow-lg z-30 p-2 space-y-1"
+                  >
+                    <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-500">
+                      Garantias padrão Forza Glass
+                    </div>
+                    {DEFAULT_PROJECT_WARRANTIES.map((dw) => {
+                      const alreadyAdded = warranties.some(
+                        (w) =>
+                          w.title.trim().toLowerCase() ===
+                          dw.title.trim().toLowerCase()
+                      );
+                      return (
+                        <button
+                          key={dw.id}
+                          type="button"
+                          role="menuitem"
+                          data-warranty-option={dw.id}
+                          onClick={() => handleAddStandardWarranty(dw)}
+                          className="w-full text-left px-3 py-2 rounded-lg hover:bg-cyan-50/70 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 truncate">
+                              {dw.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {formatWarrantyDuration(dw.duration, dw.unit)}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              alreadyAdded ? 'text-slate-400' : 'text-[#0077A8]'
+                            }`}
+                          >
+                            {alreadyAdded ? 'Já no projeto' : '+ Restaurar'}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {missingDefaultWarranties.length > 1 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-restore-missing-warranties="true"
+                        onClick={handleRestoreMissingWarranties}
+                        className="w-full text-left px-3 py-2 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-xs font-semibold text-[#0077A8] flex items-center gap-2 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Restaurar padrão faltantes ({missingDefaultWarranties.length})
+                        </span>
+                      </button>
+                    )}
+
+                    <div className="border-t border-slate-100 my-1" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-add-blank-warranty="true"
+                      onClick={handleAddBlankWarranty}
+                      className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-50 text-xs font-semibold text-slate-800 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
+                      <span>Garantia personalizada (em branco)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             {warranties.length === 0 ? (
@@ -2534,9 +3304,20 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     <div className="col-span-2 sm:col-span-1 flex justify-end">
                       <button
                         type="button"
-                        onClick={() => handleRemoveWarranty(w.id)}
+                        data-remove-warranty-btn={idx}
+                        onClick={() =>
+                          requestDelete({
+                            key: `war-${w.id}`,
+                            itemName: w.title.trim() || `Garantia #${idx + 1}`,
+                            payload: { kind: 'warranty', id: w.id },
+                          })
+                        }
                         aria-label={`Remover garantia ${w.title || idx + 1}`}
-                        className="p-2 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200 cursor-pointer"
+                        className={`p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                          pulsingDeleteKey === `war-${w.id}`
+                            ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                            : 'border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200'
+                        }`}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -2717,6 +3498,17 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </label>
                 <span className="text-[10px] text-slate-400">Separado do lucro</span>
               </div>
+              {(internalCosts.itemsLaborCost ?? 0) > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-cyan-300 bg-slate-900/60 px-2.5 py-1.5 rounded-lg">
+                  <span>Mão de obra individual dos itens:</span>
+                  <span
+                    data-items-labor-cost="true"
+                    className="font-mono font-semibold tabular-nums"
+                  >
+                    {formatCurrencyBRL(internalCosts.itemsLaborCost ?? 0)}
+                  </span>
+                </div>
+              )}
               <input
                 id="labor-installation-cost"
                 type="text"
@@ -2725,10 +3517,22 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 onChange={(e) =>
                   setLaborInstallationInput(e.target.value.replace(/[^0-9.,]/g, ''))
                 }
-                placeholder="0,00"
+                placeholder={
+                  (internalCosts.itemsLaborCost ?? 0) > 0
+                    ? 'Mão de obra adicional geral (opcional)'
+                    : '0,00'
+                }
                 aria-label="Mão de Obra / Instalação / Insumos (R$)"
                 className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
               />
+              {(internalCosts.itemsLaborCost ?? 0) > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-slate-300 pt-0.5">
+                  <span>Total Mão de Obra (Itens + Geral):</span>
+                  <span className="font-mono font-bold text-white tabular-nums">
+                    {formatCurrencyBRL(internalCosts.laborInstallationCost ?? 0)}
+                  </span>
+                </div>
+              )}
             </div>
 
             {hasRawUnpaintedKit && (
@@ -3061,6 +3865,204 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
             </div>
           </section>
 
+          {/* Condições de Sinal & Pagamento do Restante */}
+          <section
+            data-payment-terms-card="true"
+            className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-[#00A8E8]" />
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  Sinal & Pagamento do Restante
+                </h3>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  id="quote-deposit-enabled"
+                  type="checkbox"
+                  checked={depositEnabled}
+                  onChange={(e) => setDepositEnabled(e.target.checked)}
+                  className="rounded border-slate-300 text-[#00A8E8]"
+                />
+                <span>Ativar Sinal</span>
+              </label>
+            </div>
+
+            {!depositEnabled ? (
+              <p className="text-xs text-slate-500">
+                Ative acima para definir entrada/sinal em % ou R$, sinalizar se já foi pago e liberar parcelamento ou pagamento pós-instalação do restante.
+              </p>
+            ) : (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    Valor do Sinal
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Formato do sinal"
+                    className="inline-flex p-0.5 rounded-lg bg-slate-100 border border-slate-200"
+                  >
+                    <button
+                      type="button"
+                      data-deposit-mode="percent"
+                      onClick={() => handleSwitchDepositMode('percent')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                        depositMode === 'percent'
+                          ? 'bg-[#00A8E8] text-white'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Porcentagem (%)
+                    </button>
+                    <button
+                      type="button"
+                      data-deposit-mode="fixed"
+                      onClick={() => handleSwitchDepositMode('fixed')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                        depositMode === 'fixed'
+                          ? 'bg-[#00A8E8] text-white'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Valor (R$)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      id="quote-deposit-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={depositValueInput}
+                      onChange={(e) =>
+                        setDepositValueInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                      }
+                      placeholder="0"
+                      className="w-full px-3 py-2 pr-10 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                    />
+                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono font-semibold text-slate-400">
+                      {depositMode === 'percent' ? '%' : 'R$'}
+                    </span>
+                  </div>
+                  <div
+                    data-deposit-equivalent="true"
+                    className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs font-mono text-slate-800 whitespace-nowrap tabular-nums"
+                  >
+                    {depositMode === 'percent'
+                      ? `= ${formatCurrencyBRL(
+                          pricing.paymentSummary?.depositAmount ?? 0
+                        )}`
+                      : `= ${(pricing.paymentSummary?.depositPercent ?? 0)
+                          .toFixed(1)
+                          .replace('.', ',')}%`}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-slate-700">
+                    Situação do Sinal
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                    <button
+                      type="button"
+                      data-deposit-status="a_pagar"
+                      onClick={() => setDepositStatus('a_pagar')}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                        depositStatus === 'a_pagar'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      A pagar (na aprovação)
+                    </button>
+                    <button
+                      type="button"
+                      data-deposit-status="pago"
+                      onClick={() => setDepositStatus('pago')}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                        depositStatus === 'pago'
+                          ? 'bg-emerald-600 text-white shadow-2xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Sinal já pago
+                    </button>
+                  </div>
+                  {depositStatus === 'pago' && (
+                    <input
+                      type="text"
+                      value={depositPaidDate}
+                      onChange={(e) => setDepositPaidDate(e.target.value)}
+                      placeholder="Ex: Pago via Pix em 15/03 (opcional)"
+                      className="w-full px-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+                    />
+                  )}
+                </div>
+
+                <div className="space-y-2 pt-1 border-t border-slate-100">
+                  <span className="block text-xs font-medium text-slate-700">
+                    Como o cliente pode pagar o Saldo Restante:
+                  </span>
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      id="quote-remaining-after-inst"
+                      type="checkbox"
+                      checked={allowRemainingAfterInstallation}
+                      onChange={(e) =>
+                        setAllowRemainingAfterInstallation(e.target.checked)
+                      }
+                    />
+                    <span>Pagar restante após a instalação (Pix / Débito)</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      id="quote-remaining-installments"
+                      type="checkbox"
+                      checked={allowRemainingInstallments}
+                      onChange={(e) =>
+                        setAllowRemainingInstallments(e.target.checked)
+                      }
+                    />
+                    <span>Permitir parcelar restante no cartão (até 12x)</span>
+                  </label>
+                </div>
+
+                {pricing.paymentSummary && (
+                  <div className="p-3 rounded-xl bg-slate-900 text-white grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <div className="text-[11px] text-slate-400">
+                        Sinal (
+                        {pricing.paymentSummary.depositStatus === 'pago'
+                          ? 'Já pago'
+                          : 'A pagar'}
+                        )
+                      </div>
+                      <div
+                        data-summary-deposit-amount="true"
+                        className="font-mono text-sm font-bold text-emerald-400 tabular-nums mt-0.5"
+                      >
+                        {formatCurrencyBRL(pricing.paymentSummary.depositAmount)}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[11px] text-slate-400">Saldo Restante</div>
+                      <div
+                        data-summary-remaining-amount="true"
+                        className="font-mono text-sm font-bold text-[#00A8E8] tabular-nums mt-0.5"
+                      >
+                        {formatCurrencyBRL(pricing.paymentSummary.remainingAmount)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
           {/* Calculadora Reversa de Desconto */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
             <h3 className="font-display text-sm font-bold text-slate-900">
@@ -3142,17 +4144,29 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
 
           {/* Tabela InfinitePay (2x a 12x preservando lucro) */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-bold text-slate-900">
-                Parcelamento InfinitePay (Lucro Preservado)
+                {pricing.paymentSummary?.depositEnabled &&
+                pricing.paymentSummary.allowRemainingInstallments
+                  ? 'Parcelamento do Restante (InfinitePay)'
+                  : 'Parcelamento InfinitePay (Lucro Preservado)'}
               </h3>
               <span className="text-[11px] font-mono text-slate-500">
-                Débito: {formatCurrencyBRL(pricing.debitPrice)}
+                Débito:{' '}
+                {formatCurrencyBRL(
+                  pricing.paymentSummary?.depositEnabled
+                    ? pricing.paymentSummary.remainingDebitPrice
+                    : pricing.debitPrice
+                )}
               </span>
             </div>
 
             <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-lg">
-              {pricing.installments.map((opt) => (
+              {(pricing.paymentSummary?.depositEnabled &&
+              pricing.paymentSummary.allowRemainingInstallments
+                ? pricing.paymentSummary.remainingInstallments
+                : pricing.installments
+              ).map((opt) => (
                 <div
                   key={opt.installments}
                   className="px-3 py-2 flex items-center justify-between text-xs"
@@ -3211,19 +4225,32 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  triggerHapticFeedback('confirm');
+                  triggerVisualFeedback('copy-internal');
                   navigator.clipboard?.writeText(
                     buildInternalSummaryText(currentSnapshotQuote, settings)
                   );
                 }}
-                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:border-[#00A8E8] cursor-pointer"
+                className={`px-3.5 py-2 min-h-[42px] rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
+                  activeFeedbackKey === 'copy-internal'
+                    ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-[#00A8E8] transition-colors'
+                }`}
               >
-                Copiar Texto
+                {activeFeedbackKey === 'copy-internal' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Texto Copiado!</span>
+                  </>
+                ) : (
+                  <span>Copiar Texto</span>
+                )}
               </button>
               <a
                 href={buildInternalSummaryWhatsAppUrl(currentSnapshotQuote, settings)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
                 <span>Abrir WhatsApp da Equipe</span>
@@ -3232,6 +4259,23 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(pendingDelete)}
+        title={
+          pendingDelete?.payload.kind === 'warranty'
+            ? 'Excluir garantia?'
+            : 'Excluir item do orçamento?'
+        }
+        itemName={pendingDelete?.itemName ?? ''}
+        description={
+          pendingDelete?.payload.kind === 'warranty'
+            ? 'Tem certeza que vai excluir esta garantia? Você poderá restaurar as garantias padrão a qualquer momento em "+ Adicionar Garantia".'
+            : 'Tem certeza que vai excluir este item do orçamento? O cálculo de vidros e lucro será recalculado.'
+        }
+        onCancel={cancelDelete}
+        onConfirm={handleConfirmPendingDelete}
+      />
     </div>
   );
 };

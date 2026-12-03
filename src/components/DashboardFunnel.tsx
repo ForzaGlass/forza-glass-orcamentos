@@ -25,6 +25,8 @@ import {
 } from '../types/forza';
 import { formatCurrencyBRL, formatMeters } from '../utils/calculations';
 import { buildClientProposalUrl, buildInternalSummaryWhatsAppUrl, buildClientWhatsAppUrl } from '../utils/whatsapp';
+import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
+import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
 
 interface DashboardFunnelProps {
   quotes: Quote[];
@@ -80,7 +82,15 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
   const [statusFilter, setStatusFilter] = useState<'Todos' | QuoteStatus>('Todos');
   const [search, setSearch] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
+    useActionFeedback(950);
+  const {
+    pulsingKey: pulsingDeleteKey,
+    pending: pendingDelete,
+    requestDelete,
+    cancelDelete,
+    clearPending: clearPendingDelete,
+  } = useDeleteConfirmation<{ id: string }>();
 
   const metrics = useMemo(() => {
     const active = quotes.filter((q) => q.status !== 'Perdido');
@@ -134,13 +144,22 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
 
   const handleCopyLink = async (quote: Quote) => {
     const url = buildClientProposalUrl(quote.publicToken);
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback(`copy-${quote.id}`);
+    setCopiedId(quote.id);
+    setTimeout(() => setCopiedId(null), 2000);
     try {
-      await navigator.clipboard.writeText(url);
-      setCopiedId(quote.id);
-      setTimeout(() => setCopiedId(null), 2000);
+      await navigator.clipboard?.writeText(url);
     } catch {
       // ignore clipboard errors
     }
+  };
+
+  const handleConfirmDeleteQuote = () => {
+    if (!pendingDelete) return;
+    onDeleteQuote(pendingDelete.payload.id);
+    triggerHapticFeedback('light');
+    clearPendingDelete();
   };
 
   const formatDateTimeBR = (iso: string) => {
@@ -381,6 +400,19 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
                           </span>
                         </>
                       )}
+                      {quote.approvalCode &&
+                        (quote.status === 'Aguardando Confirmação' ||
+                          quote.status === 'Obra Fechada') && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              data-funnel-approval-code={quote.id}
+                              className="font-mono font-semibold text-[#0077A8]"
+                            >
+                              Protocolo {quote.approvalCode}
+                            </span>
+                          </>
+                        )}
                       {quote.clientDocument && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -479,10 +511,16 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
                         onClick={() => handleCopyLink(quote)}
                         title="Copiar link público da proposta"
                         aria-label={`Copiar link da proposta ${quote.quoteNumber}`}
-                        className="p-2 rounded-lg border border-slate-200 text-slate-700 hover:border-[#00A8E8] hover:text-[#00A8E8] transition-colors cursor-pointer"
+                        className={`p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer ${
+                          copiedId === quote.id ||
+                          activeFeedbackKey === `copy-${quote.id}`
+                            ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-[#00A8E8] hover:text-[#00A8E8] transition-colors'
+                        }`}
                       >
-                        {copiedId === quote.id ? (
-                          <Check className="w-4 h-4 text-emerald-600" />
+                        {copiedId === quote.id ||
+                        activeFeedbackKey === `copy-${quote.id}` ? (
+                          <Check className="w-4 h-4 text-white" />
                         ) : (
                           <Copy className="w-4 h-4" />
                         )}
@@ -513,37 +551,26 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
                         <ArrowUpRight className="w-3 h-3" />
                       </a>
 
-                      {confirmDeleteId === quote.id ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteQuote(quote.id);
-                              setConfirmDeleteId(null);
-                            }}
-                            className="px-2 py-1.5 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 cursor-pointer"
-                          >
-                            Confirmar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="px-2 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-600 cursor-pointer"
-                          >
-                            Não
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(quote.id)}
-                          title="Excluir orçamento"
-                          aria-label={`Excluir orçamento ${quote.quoteNumber}`}
-                          className="p-2 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-200 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        data-delete-quote-btn={quote.id}
+                        onClick={() =>
+                          requestDelete({
+                            key: `delete-${quote.id}`,
+                            itemName: `${quote.quoteNumber} · ${quote.clientName}`,
+                            payload: { id: quote.id },
+                          })
+                        }
+                        title="Excluir orçamento"
+                        aria-label={`Excluir orçamento ${quote.quoteNumber}`}
+                        className={`p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                          pulsingDeleteKey === `delete-${quote.id}`
+                            ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                            : 'border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200'
+                        }`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -552,6 +579,15 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
           </div>
         )}
       </section>
+
+      <ConfirmDeleteModal
+        open={Boolean(pendingDelete)}
+        title="Excluir orçamento?"
+        itemName={pendingDelete?.itemName ?? ''}
+        description="Tem certeza que vai excluir este orçamento do funil? Todos os itens e histórico da proposta serão removidos."
+        onCancel={cancelDelete}
+        onConfirm={handleConfirmDeleteQuote}
+      />
     </div>
   );
 };

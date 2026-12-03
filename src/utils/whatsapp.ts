@@ -22,16 +22,43 @@ export function buildClientProposalUrl(publicToken: string): string {
 export function buildClientProposalMessage(quote: Quote, settings: ForzaSettings): string {
   const link = buildClientProposalUrl(quote.publicToken);
   const pix = formatCurrencyBRL(quote.pricing.cashPricePix);
-  const opt12 = quote.pricing.installments.find((i) => i.installments === 12);
-  const instLine = opt12
-    ? `ou 12x de ${formatCurrencyBRL(opt12.installmentValue)} no cartão`
-    : '';
+  const paySummary = quote.pricing.paymentSummary;
+
+  let investmentLine = '';
+  if (paySummary?.depositEnabled) {
+    const sinalLabel =
+      paySummary.depositStatus === 'pago' ? 'Sinal já pago' : 'Sinal na aprovação';
+    const rem12 = paySummary.remainingInstallments.find((i) => i.installments === 12);
+    const remInstallmentText =
+      paySummary.allowRemainingInstallments && rem12
+        ? ` (ou em até 12x de ${formatCurrencyBRL(rem12.installmentValue)} no cartão)`
+        : '';
+    const afterInstallText = paySummary.allowRemainingAfterInstallation
+      ? ' · pagamento após a instalação'
+      : '';
+    investmentLine = `*Investimento Total:* ${pix} | *${sinalLabel}:* ${formatCurrencyBRL(
+      paySummary.depositAmount
+    )} | *Restante:* ${formatCurrencyBRL(
+      paySummary.remainingAmount
+    )}${remInstallmentText}${afterInstallText}`;
+  } else {
+    const opt12 = quote.pricing.installments.find((i) => i.installments === 12);
+    const instLine = opt12
+      ? `ou 12x de ${formatCurrencyBRL(opt12.installmentValue)} no cartão`
+      : '';
+    investmentLine = `*Investimento:* ${pix} à vista no Pix ${instLine}`;
+  }
+
+  const deadlineLine = quote.executionDeadline?.trim()
+    ? `*Prazo de execução:* ${quote.executionDeadline.trim()}`
+    : null;
 
   return [
     `Olá, ${quote.clientName}! Tudo bem?`,
     `Segue a proposta comercial da *${settings.companyName}* (${settings.slogan}) referente ao orçamento *${quote.quoteNumber}*:`,
     '',
-    `*Investimento:* ${pix} à vista no Pix ${instLine}`,
+    investmentLine,
+    ...(deadlineLine ? [deadlineLine] : []),
     `*Validade:* até ${formatDateBR(quote.validUntil)}`,
     '',
     `Acesse a proposta completa com fotos, especificações técnicas e aprovação digital:`,
@@ -52,7 +79,13 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
     `*RESUMO TÉCNICO INTERNO — ${settings.companyName.toUpperCase()}*`,
     `Orçamento: *${quote.quoteNumber}* (${quote.status})`,
     `Cliente: ${quote.clientName} | Tel: ${quote.clientPhone || 'N/A'}`,
-    `Obra: ${quote.clientAddress || 'Não informado'}`,
+    ...(quote.clientDocument ? [`CPF/CNPJ: ${quote.clientDocument}`] : []),
+    `Obra: ${quote.clientZipCode ? `CEP ${quote.clientZipCode} — ` : ''}${
+      quote.clientAddress || 'Não informado'
+    }`,
+    ...(quote.executionDeadline?.trim()
+      ? [`Prazo de Execução: *${quote.executionDeadline.trim()}*`]
+      : []),
     '',
     `*ITENS, CORTES (3m/6m) E SOBRAS:*`,
   ];
@@ -107,12 +140,20 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
         )} (Economia de ${formatCurrencyBRL(item.cutPlan.reusedLeftoverSavings)})`
       );
     }
+    const itemLaborPart =
+      (item.laborCost ?? 0) > 0
+        ? ` | Mão de Obra Item: ${formatCurrencyBRL(item.laborCost ?? 0)}`
+        : '';
+    const kitManualTag =
+      item.manualKitCost !== null && item.manualKitCost !== undefined
+        ? ' (manual)'
+        : '';
     lines.push(
       `   Custo Vidro: ${formatCurrencyBRL(
         item.glassCost
-      )} | Custo Kit/Barras: ${formatCurrencyBRL(
+      )} | Custo Kit/Barras${kitManualTag}: ${formatCurrencyBRL(
         item.kitCost ?? item.cutPlan.newBarsCost * Math.max(1, item.quantity)
-      )}`
+      )}${itemLaborPart}`
     );
   });
 
@@ -125,9 +166,14 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
   if (c.kitTotalCost !== undefined) {
     lines.push(`• Custo do Kit (3m/6m): ${formatCurrencyBRL(c.kitTotalCost)}`);
   }
+  if ((c.itemsLaborCost ?? 0) > 0) {
+    lines.push(
+      `• Mão de Obra Individual dos Itens: ${formatCurrencyBRL(c.itemsLaborCost ?? 0)}`
+    );
+  }
   if ((c.laborInstallationCost ?? 0) > 0) {
     lines.push(
-      `• Mão de Obra / Instalação / Insumos: ${formatCurrencyBRL(
+      `• Mão de Obra Total / Instalação / Insumos: ${formatCurrencyBRL(
         c.laborInstallationCost ?? 0
       )}`
     );
@@ -160,6 +206,14 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
   lines.push(
     `• *Preço Final (Pix Cliente):* ${formatCurrencyBRL(quote.pricing.cashPricePix)}`
   );
+  if (quote.pricing.paymentSummary?.depositEnabled) {
+    const ps = quote.pricing.paymentSummary;
+    lines.push(
+      `• *Sinal (${ps.depositStatus === 'pago' ? 'JÁ PAGO' : 'A PAGAR'}):* ${formatCurrencyBRL(
+        ps.depositAmount
+      )} (${ps.depositPercent}%) | *Restante:* ${formatCurrencyBRL(ps.remainingAmount)}`
+    );
+  }
   lines.push(
     `• *Lucro Líquido Real:* ${formatCurrencyBRL(
       quote.pricing.netProfitAtCashPrice
@@ -175,6 +229,58 @@ export function buildInternalSummaryWhatsAppUrl(
 ): string {
   const teamPhone = normalizeWhatsAppBrazil(settings.whatsappTeam || '021997139312');
   const text = encodeURIComponent(buildInternalSummaryText(quote, settings));
+  return `https://wa.me/${teamPhone}?text=${text}`;
+}
+
+export function buildApprovalConfirmationMessage(
+  quote: Quote,
+  settings: ForzaSettings
+): string {
+  const protocol = quote.approvalCode?.trim() || quote.quoteNumber;
+  const pix = formatCurrencyBRL(quote.pricing.cashPricePix);
+  const ps = quote.pricing.paymentSummary;
+
+  const lines: string[] = [
+    `Olá, equipe *${settings.companyName}*! Acabei de aprovar a proposta comercial.`,
+    '',
+    `*Protocolo de Aprovação:* ${protocol}`,
+    `*Orçamento:* ${quote.quoteNumber}`,
+    `*Cliente:* ${quote.clientName}${
+      quote.clientDocument ? ` · CPF/CNPJ: ${quote.clientDocument}` : ''
+    }`,
+    ...(quote.clientAddress || quote.clientZipCode
+      ? [
+          `*Local da Obra:* ${quote.clientZipCode ? `CEP ${quote.clientZipCode} — ` : ''}${
+            quote.clientAddress || 'A confirmar'
+          }`,
+        ]
+      : []),
+    `*Valor Total Aprovado:* ${pix}`,
+  ];
+
+  if (ps?.depositEnabled) {
+    lines.push(
+      `*Sinal (${ps.depositStatus === 'pago' ? 'Já pago' : 'A pagar'}):* ${formatCurrencyBRL(
+        ps.depositAmount
+      )} | *Saldo Restante:* ${formatCurrencyBRL(ps.remainingAmount)}`
+    );
+  }
+  if (quote.executionDeadline?.trim()) {
+    lines.push(`*Prazo de execução:* ${quote.executionDeadline.trim()}`);
+  }
+
+  lines.push('');
+  lines.push('Aguardo o contato para conferência técnica e agendamento da obra!');
+
+  return lines.join('\n');
+}
+
+export function buildApprovalTeamWhatsAppUrl(
+  quote: Quote,
+  settings: ForzaSettings
+): string {
+  const teamPhone = normalizeWhatsAppBrazil(settings.whatsappTeam || '021997139312');
+  const text = encodeURIComponent(buildApprovalConfirmationMessage(quote, settings));
   return `https://wa.me/${teamPhone}?text=${text}`;
 }
 

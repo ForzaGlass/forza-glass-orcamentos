@@ -50,6 +50,8 @@ export interface ForzaSettings {
   fuelCost: number;
   insumosPercent: number;
   infinitePayRates: InfinitePayRates;
+  pixKey?: string;
+  pixHolder?: string;
 }
 
 export interface PartnerBrand {
@@ -177,8 +179,10 @@ export interface QuoteItem {
   cost3m: number;
   allow6m: boolean;
   cost6m: number;
+  manualKitCost?: number | null; // optional per-item kit price override when catalog product has no kit cost
   extraMaterialCost: number; // optional manual accessory/kit override
   manualTotalCost?: number | null;
+  laborCost?: number; // optional individual labor cost for this item
   isRawUnpainted?: boolean;
   isPremium?: boolean;
   reusedLeftoverId: string | null;
@@ -197,6 +201,32 @@ export interface InstallmentOption {
 
 export type ProfitSimulatorMode = 'percent' | 'fixed';
 
+export type DepositMode = 'percent' | 'fixed';
+export type DepositStatus = 'a_pagar' | 'pago';
+
+export interface QuotePaymentTerms {
+  depositEnabled: boolean;
+  depositMode: DepositMode;
+  depositValue: number;
+  depositStatus: DepositStatus;
+  depositPaidDate?: string;
+  allowRemainingInstallments: boolean;
+  allowRemainingAfterInstallation: boolean;
+}
+
+export interface PaymentTermsSummary {
+  depositEnabled: boolean;
+  depositStatus: DepositStatus;
+  depositAmount: number;
+  depositPercent: number;
+  remainingAmount: number;
+  remainingDebitPrice: number;
+  remainingInstallments: InstallmentOption[];
+  allowRemainingInstallments: boolean;
+  allowRemainingAfterInstallation: boolean;
+  depositPaidDate?: string;
+}
+
 export type WarrantyUnit = 'Meses' | 'Anos';
 
 export interface WarrantyEntry {
@@ -213,6 +243,8 @@ export interface QuoteInternalCosts {
   glassTotalCost?: number;
   kitTotalCost?: number;
   totalBilledAreaM2?: number;
+  itemsLaborCost?: number;
+  generalLaborCost?: number;
   laborInstallationCost?: number;
   materialsCost: number;
   insumosPercent: number;
@@ -236,6 +268,19 @@ export interface QuotePricing {
   netProfitAtCashPrice: number;
   debitPrice: number;
   installments: InstallmentOption[];
+  paymentSummary?: PaymentTermsSummary;
+}
+
+export interface ClientRecord {
+  id: string;
+  name: string;
+  document: string;
+  phone: string;
+  cep: string;
+  address: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Quote {
@@ -245,18 +290,22 @@ export interface Quote {
   status: QuoteStatus;
   clientName: string;
   clientPhone: string;
+  clientZipCode?: string;
   clientAddress: string;
   clientDocument: string;
   visitDatetime: string;
+  executionDeadline?: string;
   validityDays: number;
   validUntil: string;
   notes: string;
   items: QuoteItem[];
   warranties?: ProjectWarrantyItem[];
+  paymentTerms?: QuotePaymentTerms;
   internalCosts: QuoteInternalCosts;
   pricing: QuotePricing;
   stockCommitted: boolean;
   approvedAt: string | null;
+  approvalCode?: string | null;
   createdAt: string;
   updatedAt: string;
 }

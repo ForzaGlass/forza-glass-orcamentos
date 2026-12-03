@@ -47,6 +47,8 @@ export const DEFAULT_SETTINGS: ForzaSettings = {
   logoUrl: '',
   accessPin: '1234',
   whatsappTeam: '021 997139312',
+  pixKey: '',
+  pixHolder: '',
   instagramUrl: 'https://instagram.com/forzaglass',
   defaultValidityDays: 10,
   institutionalStory: DEFAULT_INSTITUTIONAL_STORY,

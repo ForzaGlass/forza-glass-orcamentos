@@ -19,8 +19,16 @@ CREATE TABLE IF NOT EXISTS public.app_settings (
   fuel_cost NUMERIC(10,2) NOT NULL DEFAULT 80.00,
   insumos_percent NUMERIC(5,2) NOT NULL DEFAULT 5.00,
   infinite_pay_rates JSONB NOT NULL DEFAULT '{}'::jsonb,
+  pix_key TEXT DEFAULT '',
+  pix_holder TEXT DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.app_settings
+  ADD COLUMN IF NOT EXISTS pix_key TEXT DEFAULT '';
+
+ALTER TABLE public.app_settings
+  ADD COLUMN IF NOT EXISTS pix_holder TEXT DEFAULT '';
 
 -- 2. Tabela de Marcas Parceiras
 CREATE TABLE IF NOT EXISTS public.partner_brands (
@@ -116,6 +124,31 @@ CREATE TABLE IF NOT EXISTS public.quotes (
 ALTER TABLE public.quotes
   ADD COLUMN IF NOT EXISTS warranties JSONB NOT NULL DEFAULT '[]'::jsonb;
 
+ALTER TABLE public.quotes
+  ADD COLUMN IF NOT EXISTS client_zip_code TEXT DEFAULT '';
+
+ALTER TABLE public.quotes
+  ADD COLUMN IF NOT EXISTS execution_deadline TEXT DEFAULT '';
+
+ALTER TABLE public.quotes
+  ADD COLUMN IF NOT EXISTS payment_terms JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+ALTER TABLE public.quotes
+  ADD COLUMN IF NOT EXISTS approval_code TEXT DEFAULT '';
+
+-- 8. Tabela de Cadastro de Clientes (com CPF/CNPJ e CEP)
+CREATE TABLE IF NOT EXISTS public.clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  document TEXT DEFAULT '',
+  phone TEXT DEFAULT '',
+  cep TEXT DEFAULT '',
+  address TEXT DEFAULT '',
+  notes TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Índices úteis para link público e funil
 CREATE INDEX IF NOT EXISTS idx_quotes_public_token ON public.quotes(public_token);
 CREATE INDEX IF NOT EXISTS idx_quotes_status ON public.quotes(status);
@@ -130,6 +163,7 @@ ALTER TABLE public.glass_types ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.finish_colors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.leftover_stock ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.quotes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.clients ENABLE ROW LEVEL SECURITY;
 
 DO $$
 DECLARE
@@ -142,7 +176,8 @@ BEGIN
     'glass_types',
     'finish_colors',
     'leftover_stock',
-    'quotes'
+    'quotes',
+    'clients'
   ]
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS "forza_public_all_%s" ON public.%I;', tbl, tbl);

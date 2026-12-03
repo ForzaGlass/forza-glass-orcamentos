@@ -7,9 +7,11 @@ import {
   Menu,
   X,
   Lock,
+  Users,
 } from 'lucide-react';
 import type {
   CatalogProduct,
+  ClientRecord,
   FinishColor,
   ForzaSettings,
   GlassType,
@@ -21,6 +23,7 @@ import type {
 import {
   applyStockCommitForClosedWork,
   deleteBrandFromStore,
+  deleteClientFromStore,
   deleteFinishColorFromStore,
   deleteGlassTypeFromStore,
   deleteLeftoverFromStore,
@@ -30,6 +33,7 @@ import {
   loadAllForzaData,
   saveSettingsToStore,
   upsertBrandToStore,
+  upsertClientToStore,
   upsertFinishColorToStore,
   upsertGlassTypeToStore,
   upsertLeftoverToStore,
@@ -37,16 +41,21 @@ import {
   upsertQuoteToStore,
   type ForzaDatabaseState,
 } from './services/dataStore';
+import {
+  generateApprovalProtocolCode,
+  upsertClientRecordFromQuote,
+} from './utils/calculations';
 import { DEFAULT_SETTINGS } from './data/seedData';
 import { ForzaLogo } from './components/BrandVisuals';
 import { PinLockScreen } from './components/PinLockScreen';
 import { DashboardFunnel } from './components/DashboardFunnel';
 import { QuoteBuilder } from './components/QuoteBuilder';
 import { CatalogLeftovers } from './components/CatalogLeftovers';
+import { ClientsManager } from './components/ClientsManager';
 import { SettingsAdmin } from './components/SettingsAdmin';
 import { PublicProposal } from './components/PublicProposal';
 
-type NavSection = 'funnel' | 'new_quote' | 'catalog' | 'settings';
+type NavSection = 'funnel' | 'new_quote' | 'clients' | 'catalog' | 'settings';
 
 export default function App() {
   const [loading, setLoading] = useState(true);
@@ -74,6 +83,8 @@ export default function App() {
 
   const [activeSection, setActiveSection] = useState<NavSection>('funnel');
   const [editingQuote, setEditingQuote] = useState<Quote | null>(null);
+  const [prefilledClient, setPrefilledClient] = useState<ClientRecord | null>(null);
+  const [builderInstanceKey, setBuilderInstanceKey] = useState(1);
   const [previewQuote, setPreviewQuote] = useState<Quote | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [stockNotice, setStockNotice] = useState<string | null>(null);
@@ -156,12 +167,21 @@ export default function App() {
         glassTypes={publicData.glassTypes}
         products={publicData.products}
         onApproveQuote={async (docNumber) => {
+          const nowIso = new Date().toISOString();
+          const protocolCode =
+            publicData.quote!.approvalCode ||
+            generateApprovalProtocolCode(
+              publicData.quote!.quoteNumber,
+              docNumber || publicData.quote!.publicToken,
+              nowIso
+            );
           const updated: Quote = {
             ...publicData.quote!,
             status: 'Aguardando Confirmação',
             clientDocument: docNumber,
-            approvedAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            approvedAt: publicData.quote!.approvedAt || nowIso,
+            approvalCode: protocolCode,
+            updatedAt: nowIso,
           };
           await upsertQuoteToStore(updated);
           setPublicData({ ...publicData, quote: updated });
@@ -180,7 +200,7 @@ export default function App() {
     );
   }
 
-  const state = db ?? {
+  const state: ForzaDatabaseState = db ?? {
     settings: DEFAULT_SETTINGS,
     brands: [],
     products: [],
@@ -188,6 +208,7 @@ export default function App() {
     finishColors: [],
     leftovers: [],
     quotes: [],
+    clients: [],
   };
 
   // Internal Admin Preview of Public Proposal
@@ -202,12 +223,21 @@ export default function App() {
         isAdminPreview
         onExitPreview={() => setPreviewQuote(null)}
         onApproveQuote={async (docNumber) => {
+          const nowIso = new Date().toISOString();
+          const protocolCode =
+            previewQuote.approvalCode ||
+            generateApprovalProtocolCode(
+              previewQuote.quoteNumber,
+              docNumber || previewQuote.publicToken,
+              nowIso
+            );
           const updated: Quote = {
             ...previewQuote,
             status: 'Aguardando Confirmação',
             clientDocument: docNumber,
-            approvedAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            approvedAt: previewQuote.approvedAt || nowIso,
+            approvalCode: protocolCode,
+            updatedAt: nowIso,
           };
           await upsertQuoteToStore(updated);
           setPreviewQuote(updated);
@@ -239,8 +269,27 @@ export default function App() {
 
   // Admin Handlers
   const handleChangeQuoteStatus = async (quote: Quote, newStatus: QuoteStatus) => {
+    const nowIso = new Date().toISOString();
+    const shouldHaveCode =
+      newStatus === 'Aguardando Confirmação' || newStatus === 'Obra Fechada';
+    const ensuredApprovalCode = shouldHaveCode
+      ? quote.approvalCode ||
+        generateApprovalProtocolCode(
+          quote.quoteNumber,
+          quote.clientDocument || quote.publicToken,
+          quote.approvedAt || nowIso
+        )
+      : quote.approvalCode ?? null;
+
     if (newStatus === 'Obra Fechada' && !quote.stockCommitted) {
-      const result = applyStockCommitForClosedWork(quote, state.leftovers);
+      const result = applyStockCommitForClosedWork(
+        {
+          ...quote,
+          approvedAt: quote.approvedAt || nowIso,
+          approvalCode: ensuredApprovalCode,
+        },
+        state.leftovers
+      );
       await upsertQuoteToStore(result.updatedQuote);
       for (const remId of result.removedIds) {
         await deleteLeftoverFromStore(remId);
@@ -269,7 +318,9 @@ export default function App() {
     const updated: Quote = {
       ...quote,
       status: newStatus,
-      updatedAt: new Date().toISOString(),
+      approvedAt: shouldHaveCode ? quote.approvedAt || nowIso : quote.approvedAt ?? null,
+      approvalCode: ensuredApprovalCode,
+      updatedAt: nowIso,
     };
     await upsertQuoteToStore(updated);
     setDb((prev) =>
@@ -287,14 +338,20 @@ export default function App() {
     setDb((prev) => {
       if (!prev) return prev;
       const exists = prev.quotes.some((q) => q.id === quote.id);
+      const { clients: nextClients } = upsertClientRecordFromQuote(
+        prev.clients ?? [],
+        quote
+      );
       return {
         ...prev,
         quotes: exists
           ? prev.quotes.map((q) => (q.id === quote.id ? quote : q))
           : [quote, ...prev.quotes],
+        clients: nextClients,
       };
     });
     setEditingQuote(quote);
+    setPrefilledClient(null);
   };
 
   const handleDeleteQuote = async (id: string) => {
@@ -316,6 +373,11 @@ export default function App() {
       icon: <FilePlus2 className="w-4 h-4" />,
     },
     {
+      id: 'clients',
+      label: 'Clientes',
+      icon: <Users className="w-4 h-4" />,
+    },
+    {
       id: 'catalog',
       label: 'Catálogo & Sobras',
       icon: <Package className="w-4 h-4" />,
@@ -330,6 +392,8 @@ export default function App() {
   const handleNavClick = (id: NavSection) => {
     if (id === 'new_quote' && activeSection !== 'new_quote') {
       setEditingQuote(null);
+      setPrefilledClient(null);
+      setBuilderInstanceKey((k) => k + 1);
     }
     setActiveSection(id);
     setMobileMenuOpen(false);
@@ -424,10 +488,14 @@ export default function App() {
             settings={state.settings}
             onCreateNewQuote={() => {
               setEditingQuote(null);
+              setPrefilledClient(null);
+              setBuilderInstanceKey((k) => k + 1);
               setActiveSection('new_quote');
             }}
             onEditQuote={(quote) => {
+              setPrefilledClient(null);
               setEditingQuote(quote);
+              setBuilderInstanceKey((k) => k + 1);
               setActiveSection('new_quote');
             }}
             onPreviewPublicQuote={(quote) => setPreviewQuote(quote)}
@@ -438,8 +506,10 @@ export default function App() {
 
         {activeSection === 'new_quote' && (
           <QuoteBuilder
-            key={editingQuote?.id ?? 'new'}
+            key={builderInstanceKey}
             initialQuote={editingQuote}
+            initialClient={prefilledClient}
+            clients={state.clients}
             settings={state.settings}
             brands={state.brands}
             products={state.products}
@@ -449,6 +519,42 @@ export default function App() {
             onSaveQuote={handleSaveQuote}
             onPreviewPublicQuote={(quote) => setPreviewQuote(quote)}
             onCancel={() => setActiveSection('funnel')}
+          />
+        )}
+
+        {activeSection === 'clients' && (
+          <ClientsManager
+            clients={state.clients}
+            quotes={state.quotes}
+            onSaveClient={async (clientRecord) => {
+              await upsertClientToStore(clientRecord);
+              setDb((prev) => {
+                if (!prev) return prev;
+                const exists = prev.clients.some((c) => c.id === clientRecord.id);
+                return {
+                  ...prev,
+                  clients: exists
+                    ? prev.clients.map((c) =>
+                        c.id === clientRecord.id ? clientRecord : c
+                      )
+                    : [clientRecord, ...prev.clients],
+                };
+              });
+            }}
+            onDeleteClient={async (id) => {
+              await deleteClientFromStore(id);
+              setDb((prev) =>
+                prev
+                  ? { ...prev, clients: prev.clients.filter((c) => c.id !== id) }
+                  : prev
+              );
+            }}
+            onStartQuoteForClient={(clientRecord) => {
+              setEditingQuote(null);
+              setPrefilledClient(clientRecord);
+              setBuilderInstanceKey((k) => k + 1);
+              setActiveSection('new_quote');
+            }}
           />
         )}
 

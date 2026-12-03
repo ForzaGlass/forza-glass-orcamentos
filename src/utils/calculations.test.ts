@@ -6,24 +6,30 @@ import {
   buildGlassCurtainConfigFromShapeSegments,
   calculateBarCutPlan,
   calculateItemFinancials,
+  calculatePaymentTermsSummary,
   calculateQuoteFinancials,
   calculateReverseDiscount,
   calculateTemperedGlassMetrics,
   computeGlassCurtainOpenCounts,
   evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
+  formatCep,
   formatEstimatedSheetDimensions,
   formatFloorLevelLabel,
   formatKitVarasLabel,
   formatWarrantyDuration,
+  generateApprovalProtocolCode,
   isPremiumPartnerBrand,
+  isValidCep,
   mergeEssentialFinishColors,
   parseDecimalInput,
   parseTechnicalBullets,
+  resolveApprovalTimelineSteps,
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
   roundUpTo5Cm,
+  upsertClientRecordFromQuote,
   validateCpfOrCnpj,
 } from './calculations';
 import {
@@ -32,6 +38,7 @@ import {
   extractProjectUrlFromSupabaseJwt,
 } from '../services/supabaseClient';
 import { filterCatalogProducts, filterGlassTypes } from './search';
+import { buildApprovalConfirmationMessage } from './whatsapp';
 import type {
   CatalogProduct,
   FinishColor,
@@ -959,4 +966,257 @@ test('evaluateCurtainGlassRecommendation validates floor level, 0.60x1.50m limit
   });
   assert.equal(boxItem.applies, false);
 });
+
+test('manualKitCost overrides missing catalog kit cost and per-item laborCost sums into quote laborInstallationCost', () => {
+  const zeroCostCutPlan = calculateBarCutPlan({
+    widthMeters: 1.5,
+    allow3m: true,
+    cost3m: 0,
+    allow6m: false,
+    cost6m: 0,
+  });
+  assert.equal(zeroCostCutPlan.newBarsCost, 0);
+
+  const itemFin = calculateItemFinancials({
+    widthMeters: 1.5,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    quantity: 2,
+    glassPricePerM2: 200,
+    manualKitCost: 350, // kit manual de R$ 350 por unidade
+    extraMaterialCost: 25,
+    laborCost: 400,
+    cutPlan: zeroCostCutPlan,
+  });
+
+  // 2 sheets of (0.75 * 2.00 = 1.50m2 each -> 3.00m2 * 200 = 600 per unit * 2 qty = 1200)
+  assert.equal(itemFin.glassCost, 1200);
+  // kitCost = (350 + 25) * 2 = 750
+  assert.equal(itemFin.kitCost, 750);
+  assert.equal(itemFin.isManualKitOverride, true);
+  assert.equal(itemFin.laborCost, 400);
+  assert.equal(itemFin.totalItemCost, 1950);
+
+  const mockItem: QuoteItem = {
+    id: 'i-manual-kit',
+    isCustom: false,
+    productId: 'p1',
+    productName: 'Box Elegance',
+    category: 'Box',
+    brandId: null,
+    brandName: 'Ideia Glass',
+    brandLogoUrl: '',
+    brandCertificationSeal: '',
+    photoUrl: '',
+    technicalDifferentials: '',
+    colorName: 'Preto Fosco',
+    glassTypeId: 'g1',
+    glassTypeName: 'Temperado 8mm',
+    glassPricePerM2: 200,
+    widthMeters: 1.5,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    quantity: 2,
+    allow3m: true,
+    cost3m: 0,
+    allow6m: false,
+    cost6m: 0,
+    manualKitCost: 350,
+    extraMaterialCost: 25,
+    laborCost: 400,
+    reusedLeftoverId: null,
+    cutPlan: zeroCostCutPlan,
+    glassCost: itemFin.glassCost,
+    kitCost: itemFin.kitCost,
+    totalItemCost: itemFin.totalItemCost,
+  };
+
+  const quoteFin = calculateQuoteFinancials({
+    items: [mockItem],
+    laborInstallationCost: 150, // mão de obra geral adicional
+    profitMode: 'fixed',
+    profitMarginPercent: 0,
+    profitFixedValue: 500,
+    infinitePayRates: defaultRates,
+  });
+
+  assert.equal(quoteFin.internalCosts.itemsLaborCost, 400);
+  assert.equal(quoteFin.internalCosts.generalLaborCost, 150);
+  assert.equal(quoteFin.internalCosts.laborInstallationCost, 550);
+  // totalInternalCost = 1200 + 750 + 550 = 2500
+  assert.equal(quoteFin.internalCosts.totalInternalCost, 2500);
+  assert.equal(quoteFin.pricing.cashPricePix, 3000);
+});
+
+test('calculatePaymentTermsSummary supports percent and fixed Sinal, paid/to-pay status, and 12x installments strictly on remainingAmount', () => {
+  const pctSummary = calculatePaymentTermsSummary({
+    cashPricePix: 4000,
+    paymentTerms: {
+      depositEnabled: true,
+      depositMode: 'percent',
+      depositValue: 30,
+      depositStatus: 'a_pagar',
+      allowRemainingInstallments: true,
+      allowRemainingAfterInstallation: true,
+    },
+    infinitePayRates: defaultRates,
+  });
+
+  assert.equal(pctSummary.depositAmount, 1200);
+  assert.equal(pctSummary.depositPercent, 30);
+  assert.equal(pctSummary.remainingAmount, 2800);
+  assert.equal(pctSummary.depositStatus, 'a_pagar');
+  // 12x gross-up strictly on 2800 at 13.0%: 2800 / (1 - 0.13) = 3218.39
+  const opt12 = pctSummary.remainingInstallments.find((o) => o.installments === 12)!;
+  assert.equal(opt12.totalPrice, 3218.39);
+  assert.equal(opt12.installmentValue, 268.2);
+
+  const fixedPaidSummary = calculatePaymentTermsSummary({
+    cashPricePix: 4000,
+    paymentTerms: {
+      depositEnabled: true,
+      depositMode: 'fixed',
+      depositValue: 1500,
+      depositStatus: 'pago',
+      depositPaidDate: 'Pago via Pix em 10/03',
+      allowRemainingInstallments: false,
+      allowRemainingAfterInstallation: true,
+    },
+    infinitePayRates: defaultRates,
+  });
+
+  assert.equal(fixedPaidSummary.depositAmount, 1500);
+  assert.equal(fixedPaidSummary.depositPercent, 37.5);
+  assert.equal(fixedPaidSummary.remainingAmount, 2500);
+  assert.equal(fixedPaidSummary.depositStatus, 'pago');
+  assert.equal(fixedPaidSummary.allowRemainingInstallments, false);
+  assert.equal(fixedPaidSummary.allowRemainingAfterInstallation, true);
+});
+
+test('CEP formatting/validation and upsertClientRecordFromQuote deduplicate by CPF/CNPJ or name/phone', () => {
+  assert.equal(formatCep('22640100'), '22640-100');
+  assert.equal(isValidCep('22640-100'), true);
+  assert.equal(isValidCep('22640'), false);
+
+  const first = upsertClientRecordFromQuote([], {
+    clientName: 'Carlos Mendes',
+    clientPhone: '(21) 99888-1122',
+    clientDocument: '52998224725',
+    clientZipCode: '22640100',
+    clientAddress: 'Av. das Américas, Barra da Tijuca, Rio de Janeiro - RJ',
+  });
+  assert.equal(first.clients.length, 1);
+  assert.equal(first.savedClient?.document, '529.982.247-25');
+  assert.equal(first.savedClient?.cep, '22640-100');
+
+  // Re-save quote with same CPF -> updates existing client without creating duplicate
+  const second = upsertClientRecordFromQuote(first.clients, {
+    clientName: 'Carlos A. Mendes',
+    clientPhone: '(21) 99888-9999',
+    clientDocument: '529.982.247-25',
+    clientZipCode: '22640-100',
+    clientAddress: 'Av. das Américas, 3500, Barra da Tijuca, Rio de Janeiro - RJ',
+  });
+  assert.equal(second.clients.length, 1);
+  assert.equal(second.clients[0].name, 'Carlos A. Mendes');
+  assert.equal(second.clients[0].phone, '(21) 99888-9999');
+});
+
+test('generateApprovalProtocolCode produces stable protocol IDs and resolveApprovalTimelineSteps maps 4 progress stages', () => {
+  const codeA = generateApprovalProtocolCode('FG-2026-428', '52998224725', '2026-12-03T12:00:00Z');
+  const codeA2 = generateApprovalProtocolCode('FG-2026-428', '52998224725', '2026-12-03T12:00:00Z');
+  const codeB = generateApprovalProtocolCode('FG-2026-429', '52998224725', '2026-12-03T12:00:00Z');
+  assert.equal(codeA, codeA2);
+  assert.match(codeA, /^FG-428-[A-Z0-9]{4}$/);
+  assert.notEqual(codeA, codeB);
+
+  const awaitingSteps = resolveApprovalTimelineSteps('Aguardando Confirmação', '15 dias úteis');
+  assert.equal(awaitingSteps.length, 4);
+  assert.equal(awaitingSteps[0].state, 'done');
+  assert.equal(awaitingSteps[1].state, 'active');
+  assert.equal(awaitingSteps[2].state, 'pending');
+
+  const closedSteps = resolveApprovalTimelineSteps('Obra Fechada', '20 dias úteis');
+  assert.equal(closedSteps[0].state, 'done');
+  assert.equal(closedSteps[1].state, 'done');
+  assert.equal(closedSteps[2].state, 'active');
+  assert.match(closedSteps[2].description, /20 dias úteis/);
+});
+
+test('buildApprovalConfirmationMessage includes protocol code, client document and deposit status', () => {
+  const msg = buildApprovalConfirmationMessage(
+    {
+      id: 'q1',
+      publicToken: 'tok1',
+      quoteNumber: 'FG-2026-428',
+      status: 'Aguardando Confirmação',
+      clientName: 'Roberto Albuquerque',
+      clientPhone: '21998112233',
+      clientZipCode: '22640-100',
+      clientAddress: 'Av. das Américas, RJ',
+      clientDocument: '529.982.247-25',
+      visitDatetime: '',
+      executionDeadline: '15 dias úteis',
+      validityDays: 10,
+      validUntil: '2026-12-13',
+      notes: '',
+      items: [],
+      internalCosts: {
+        materialsCost: 1000,
+        insumosPercent: 5,
+        insumosCost: 50,
+        fuelCost: 0,
+        helperDailyCount: 0,
+        helperDailyRate: 0,
+        helperTotalCost: 0,
+        includeArt: false,
+        artCost: 0,
+        totalInternalCost: 1050,
+        profitMarginPercent: 30,
+      },
+      pricing: {
+        cashPricePix: 3000,
+        netProfitAtCashPrice: 950,
+        debitPrice: 3041,
+        installments: [],
+        paymentSummary: {
+          depositEnabled: true,
+          depositStatus: 'a_pagar',
+          depositAmount: 1200,
+          depositPercent: 40,
+          remainingAmount: 1800,
+          remainingDebitPrice: 1825,
+          remainingInstallments: [],
+          allowRemainingInstallments: true,
+          allowRemainingAfterInstallation: true,
+        },
+      },
+      stockCommitted: false,
+      approvedAt: '2026-12-03T12:00:00Z',
+      approvalCode: 'FG-428-7K2M',
+      createdAt: '2026-12-03T12:00:00Z',
+      updatedAt: '2026-12-03T12:00:00Z',
+    },
+    {
+      companyName: 'Forza Glass',
+      slogan: 'Seu Projeto, Nossa Missão',
+      logoUrl: '',
+      accessPin: '1234',
+      whatsappTeam: '021997139312',
+      instagramUrl: '',
+      defaultValidityDays: 10,
+      institutionalStory: '',
+      artCost: 103,
+      helperDailyRate: 180,
+      fuelCost: 80,
+      insumosPercent: 5,
+      infinitePayRates: defaultRates,
+    }
+  );
+  assert.match(msg, /FG-428-7K2M/);
+  assert.match(msg, /529\.982\.247-25/);
+  assert.match(msg, /Sinal \(A pagar\)/);
+  assert.match(msg, /15 dias úteis/);
+});
+
 

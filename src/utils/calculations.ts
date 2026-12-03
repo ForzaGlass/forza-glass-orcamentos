@@ -1,6 +1,7 @@
 import type {
   BarCutPlan,
   CatalogProduct,
+  ClientRecord,
   CurtainSegment,
   CurtainShape,
   FinishColor,
@@ -13,10 +14,14 @@ import type {
   InstallmentOption,
   LeftoverStockItem,
   PartnerBrand,
+  PaymentTermsSummary,
   ProfitSimulatorMode,
+  Quote,
   QuoteInternalCosts,
   QuoteItem,
+  QuotePaymentTerms,
   QuotePricing,
+  QuoteStatus,
   WarrantyEntry,
   WarrantyUnit,
 } from '../types/forza';
@@ -772,15 +777,19 @@ export function calculateItemFinancials(item: {
   sheetCount?: number;
   quantity: number;
   glassPricePerM2: number;
+  manualKitCost?: number | null;
   extraMaterialCost: number;
   manualTotalCost?: number | null;
+  laborCost?: number;
   cutPlan: BarCutPlan;
   glassCurtainConfig?: GlassCurtainConfig | null;
 }): {
   glassCost: number;
   kitCost: number;
+  laborCost: number;
   totalItemCost: number;
   isManualOverride: boolean;
+  isManualKitOverride: boolean;
   glassMetrics: TemperedGlassMetrics;
 } {
   const glassMetrics = calculateTemperedGlassMetrics({
@@ -792,9 +801,17 @@ export function calculateItemFinancials(item: {
     glassCurtainConfig: item.glassCurtainConfig,
   });
   const qty = glassMetrics.quantity;
-  const barsCost = roundCurrency(item.cutPlan.newBarsCost * qty);
+  const hasManualKit =
+    item.manualKitCost !== null &&
+    item.manualKitCost !== undefined &&
+    Number.isFinite(item.manualKitCost) &&
+    item.manualKitCost >= 0;
+  const barsCost = hasManualKit
+    ? roundCurrency(Number(item.manualKitCost) * qty)
+    : roundCurrency(item.cutPlan.newBarsCost * qty);
   const extraCost = roundCurrency(Math.max(0, item.extraMaterialCost) * qty);
   const baseKitCost = roundCurrency(barsCost + extraCost);
+  const laborCost = roundCurrency(Math.max(0, item.laborCost ?? 0));
 
   if (
     item.manualTotalCost !== null &&
@@ -807,16 +824,20 @@ export function calculateItemFinancials(item: {
       return {
         glassCost: glassMetrics.glassCost,
         kitCost: roundCurrency(manualTotal - glassMetrics.glassCost),
+        laborCost,
         totalItemCost: manualTotal,
         isManualOverride: true,
+        isManualKitOverride: hasManualKit,
         glassMetrics,
       };
     }
     return {
       glassCost: manualTotal,
       kitCost: 0,
+      laborCost,
       totalItemCost: manualTotal,
       isManualOverride: true,
+      isManualKitOverride: hasManualKit,
       glassMetrics,
     };
   }
@@ -824,16 +845,104 @@ export function calculateItemFinancials(item: {
   return {
     glassCost: glassMetrics.glassCost,
     kitCost: baseKitCost,
+    laborCost,
     totalItemCost: roundCurrency(glassMetrics.glassCost + baseKitCost),
     isManualOverride: false,
+    isManualKitOverride: hasManualKit,
     glassMetrics,
+  };
+}
+
+export function calculateInstallmentTable(
+  netCashAmount: number,
+  infinitePayRates: InfinitePayRates
+): { debitPrice: number; installments: InstallmentOption[] } {
+  const safeCash = roundCurrency(Math.max(0, netCashAmount));
+  const debitFee = Math.min(95, Math.max(0, infinitePayRates.debit));
+  const debitPrice =
+    safeCash > 0 ? roundCurrency(safeCash / (1 - debitFee / 100)) : 0;
+
+  const installments: InstallmentOption[] = [];
+  for (let n = 1; n <= 12; n++) {
+    const fee =
+      n === 1
+        ? infinitePayRates.credit1x
+        : (infinitePayRates.installments[n] ?? infinitePayRates.credit1x);
+    const safeFee = Math.min(95, Math.max(0, fee));
+    const totalPrice =
+      safeCash > 0 ? roundCurrency(safeCash / (1 - safeFee / 100)) : 0;
+    const installmentValue = roundCurrency(totalPrice / n);
+    installments.push({
+      installments: n,
+      feePercent: safeFee,
+      totalPrice,
+      installmentValue,
+    });
+  }
+
+  return { debitPrice, installments };
+}
+
+export function calculatePaymentTermsSummary(params: {
+  cashPricePix: number;
+  paymentTerms?: QuotePaymentTerms;
+  infinitePayRates: InfinitePayRates;
+}): PaymentTermsSummary {
+  const safeTotal = roundCurrency(Math.max(0, params.cashPricePix));
+  const terms = params.paymentTerms;
+  if (!terms || !terms.depositEnabled) {
+    const table = calculateInstallmentTable(safeTotal, params.infinitePayRates);
+    return {
+      depositEnabled: false,
+      depositStatus: terms?.depositStatus ?? 'a_pagar',
+      depositAmount: 0,
+      depositPercent: 0,
+      remainingAmount: safeTotal,
+      remainingDebitPrice: table.debitPrice,
+      remainingInstallments: table.installments,
+      allowRemainingInstallments: terms?.allowRemainingInstallments ?? true,
+      allowRemainingAfterInstallation: terms?.allowRemainingAfterInstallation ?? true,
+      ...(terms?.depositPaidDate ? { depositPaidDate: terms.depositPaidDate } : {}),
+    };
+  }
+
+  let rawDeposit = 0;
+  if (terms.depositMode === 'percent') {
+    const pct = Math.min(100, Math.max(0, terms.depositValue || 0));
+    rawDeposit = roundCurrency(safeTotal * (pct / 100));
+  } else {
+    rawDeposit = roundCurrency(Math.max(0, terms.depositValue || 0));
+  }
+
+  const depositAmount = roundCurrency(Math.min(safeTotal, Math.max(0, rawDeposit)));
+  const depositPercent =
+    safeTotal > 0 ? roundCurrency((depositAmount / safeTotal) * 100) : 0;
+  const remainingAmount = roundCurrency(Math.max(0, safeTotal - depositAmount));
+
+  const remainingTable = calculateInstallmentTable(
+    remainingAmount,
+    params.infinitePayRates
+  );
+
+  return {
+    depositEnabled: true,
+    depositStatus: terms.depositStatus ?? 'a_pagar',
+    depositAmount,
+    depositPercent,
+    remainingAmount,
+    remainingDebitPrice: remainingTable.debitPrice,
+    remainingInstallments: remainingTable.installments,
+    allowRemainingInstallments: Boolean(terms.allowRemainingInstallments),
+    allowRemainingAfterInstallation: Boolean(terms.allowRemainingAfterInstallation),
+    ...(terms.depositPaidDate ? { depositPaidDate: terms.depositPaidDate } : {}),
   };
 }
 
 /**
  * Computes full internal costs (Glass + Kit + Labor/Installation + optional extras),
  * Cost + Profit final Pix price (supporting both % over cost and fixed R$),
- * and InfinitePay grossed-up installment prices preserving net profit.
+ * InfinitePay grossed-up installment prices preserving net profit,
+ * and optional deposit (Sinal) + remaining balance summary.
  */
 export function calculateQuoteFinancials(params: {
   items: QuoteItem[];
@@ -849,6 +958,7 @@ export function calculateQuoteFinancials(params: {
   profitMarginPercent: number;
   profitFixedValue?: number;
   warranties?: WarrantyEntry[];
+  paymentTerms?: QuotePaymentTerms;
   infinitePayRates: InfinitePayRates;
 }): { internalCosts: QuoteInternalCosts; pricing: QuotePricing } {
   const glassTotalCost = roundCurrency(
@@ -862,6 +972,9 @@ export function calculateQuoteFinancials(params: {
           : Math.max(0, (item.totalItemCost || 0) - (item.glassCost || 0));
       return sum + kit;
     }, 0)
+  );
+  const itemsLaborCost = roundCurrency(
+    params.items.reduce((sum, item) => sum + Math.max(0, item.laborCost ?? 0), 0)
   );
   const totalBilledAreaM2 = roundAreaM2(
     params.items.reduce((sum, item) => {
@@ -879,9 +992,10 @@ export function calculateQuoteFinancials(params: {
   );
 
   const materialsCost = roundCurrency(glassTotalCost + kitTotalCost);
-  const laborInstallationCost = roundCurrency(
+  const generalLaborCost = roundCurrency(
     Math.max(0, params.laborInstallationCost ?? 0)
   );
+  const laborInstallationCost = roundCurrency(itemsLaborCost + generalLaborCost);
   const insumosPercent = Math.max(0, params.insumosPercent ?? 0);
   const insumosCost = roundCurrency(materialsCost * (insumosPercent / 100));
   const fuelCost = roundCurrency(Math.max(0, params.fuelCost ?? 0));
@@ -920,34 +1034,26 @@ export function calculateQuoteFinancials(params: {
   }
 
   const cashPricePix = roundCurrency(totalInternalCost + netProfitAtCashPrice);
+  const { debitPrice, installments } = calculateInstallmentTable(
+    cashPricePix,
+    params.infinitePayRates
+  );
 
-  const debitFee = Math.min(95, Math.max(0, params.infinitePayRates.debit));
-  const debitPrice =
-    cashPricePix > 0 ? roundCurrency(cashPricePix / (1 - debitFee / 100)) : 0;
-
-  const installments: InstallmentOption[] = [];
-  for (let n = 1; n <= 12; n++) {
-    const fee =
-      n === 1
-        ? params.infinitePayRates.credit1x
-        : (params.infinitePayRates.installments[n] ?? params.infinitePayRates.credit1x);
-    const safeFee = Math.min(95, Math.max(0, fee));
-    const totalPrice =
-      cashPricePix > 0 ? roundCurrency(cashPricePix / (1 - safeFee / 100)) : 0;
-    const installmentValue = roundCurrency(totalPrice / n);
-    installments.push({
-      installments: n,
-      feePercent: safeFee,
-      totalPrice,
-      installmentValue,
-    });
-  }
+  const paymentSummary = params.paymentTerms
+    ? calculatePaymentTermsSummary({
+        cashPricePix,
+        paymentTerms: params.paymentTerms,
+        infinitePayRates: params.infinitePayRates,
+      })
+    : undefined;
 
   return {
     internalCosts: {
       glassTotalCost,
       kitTotalCost,
       totalBilledAreaM2,
+      itemsLaborCost,
+      generalLaborCost,
       laborInstallationCost,
       materialsCost,
       insumosPercent,
@@ -970,6 +1076,7 @@ export function calculateQuoteFinancials(params: {
       netProfitAtCashPrice,
       debitPrice,
       installments,
+      ...(paymentSummary ? { paymentSummary } : {}),
     },
   };
 }
@@ -1421,4 +1528,179 @@ export function evaluateCurtainGlassRecommendation(params: {
     normReference,
   };
 }
+
+export function normalizeCepDigits(raw: string): string {
+  return raw.replace(/\D/g, '').slice(0, 8);
+}
+
+export function formatCep(raw: string): string {
+  const digits = normalizeCepDigits(raw);
+  if (digits.length <= 5) return digits;
+  return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+}
+
+export function isValidCep(raw: string): boolean {
+  return normalizeCepDigits(raw).length === 8;
+}
+
+function normalizeClientNameKey(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function upsertClientRecordFromQuote(
+  currentClients: ClientRecord[],
+  source: Pick<
+    Quote,
+    'clientName' | 'clientPhone' | 'clientDocument' | 'clientZipCode' | 'clientAddress'
+  >
+): { clients: ClientRecord[]; savedClient: ClientRecord | null } {
+  const trimmedName = (source.clientName || '').trim();
+  if (!trimmedName) {
+    return { clients: currentClients, savedClient: null };
+  }
+
+  const docDigits = (source.clientDocument || '').replace(/\D/g, '');
+  const phoneDigits = (source.clientPhone || '').replace(/\D/g, '');
+  const nameKey = normalizeClientNameKey(trimmedName);
+  const now = new Date().toISOString();
+
+  const existingIdx = currentClients.findIndex((c) => {
+    const cDoc = (c.document || '').replace(/\D/g, '');
+    if (docDigits.length >= 11 && cDoc === docDigits) return true;
+    const cPhone = (c.phone || '').replace(/\D/g, '');
+    if (phoneDigits.length >= 8 && cPhone === phoneDigits && normalizeClientNameKey(c.name) === nameKey) {
+      return true;
+    }
+    return normalizeClientNameKey(c.name) === nameKey && (docDigits === '' || cDoc === '');
+  });
+
+  const formattedDoc = docDigits ? formatCpfCnpj(docDigits) : '';
+  const formattedCep = formatCep(source.clientZipCode || '');
+  const cleanPhone = (source.clientPhone || '').trim();
+  const cleanAddress = (source.clientAddress || '').trim();
+
+  if (existingIdx >= 0) {
+    const prev = currentClients[existingIdx];
+    const updated: ClientRecord = {
+      ...prev,
+      name: trimmedName,
+      document: formattedDoc || prev.document,
+      phone: cleanPhone || prev.phone,
+      cep: formattedCep || prev.cep,
+      address: cleanAddress || prev.address,
+      updatedAt: now,
+    };
+    const next = currentClients.map((c, idx) => (idx === existingIdx ? updated : c));
+    return { clients: next, savedClient: updated };
+  }
+
+  const created: ClientRecord = {
+    id: `cli-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: trimmedName,
+    document: formattedDoc,
+    phone: cleanPhone,
+    cep: formattedCep,
+    address: cleanAddress,
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return { clients: [created, ...currentClients], savedClient: created };
+}
+
+export function mergeClientsWithQuotes(
+  storedClients: ClientRecord[],
+  quotes: Quote[]
+): ClientRecord[] {
+  let acc = [...(storedClients ?? [])];
+  for (const q of quotes ?? []) {
+    acc = upsertClientRecordFromQuote(acc, q).clients;
+  }
+  return acc;
+}
+
+export interface ApprovalTimelineStep {
+  id: 'approved' | 'inspection' | 'production' | 'installation';
+  stepNumber: number;
+  title: string;
+  description: string;
+  state: 'done' | 'active' | 'pending';
+}
+
+/**
+ * Gera um código de protocolo legível e único por aprovação (ex.: FG-428-9B4K)
+ * usando número do orçamento, token/documento e checksum determinístico.
+ */
+export function generateApprovalProtocolCode(
+  quoteNumber: string,
+  seedText = '',
+  approvedAtIso = ''
+): string {
+  const numDigits = (quoteNumber || '').replace(/\D/g, '');
+  const shortNum = numDigits.slice(-3).padStart(3, '0') || '001';
+  const rawSeed = `${quoteNumber}|${seedText}|${approvedAtIso}`;
+  let hash = 2166136261;
+  for (let i = 0; i < rawSeed.length; i++) {
+    hash ^= rawSeed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let suffix = '';
+  let val = Math.abs(hash) >>> 0;
+  for (let i = 0; i < 4; i++) {
+    suffix += alphabet[val % alphabet.length];
+    val = Math.floor(val / alphabet.length) || ((hash >>> (i * 5)) & 0xffff) + i + 7;
+  }
+  return `FG-${shortNum}-${suffix}`;
+}
+
+export function resolveApprovalTimelineSteps(
+  status: QuoteStatus,
+  executionDeadline?: string
+): ApprovalTimelineStep[] {
+  const isClosedWork = status === 'Obra Fechada';
+  const deadlineNote = executionDeadline?.trim()
+    ? `Prazo previsto: ${executionDeadline.trim()}.`
+    : 'Dentro do prazo combinado na proposta.';
+
+  return [
+    {
+      id: 'approved',
+      stepNumber: 1,
+      title: 'Proposta Aprovada',
+      description: 'Aceite digital registrado com CPF/CNPJ e código de protocolo gerado.',
+      state: 'done',
+    },
+    {
+      id: 'inspection',
+      stepNumber: 2,
+      title: 'Conferência Técnica',
+      description:
+        'Nossa equipe entra em contato pelo WhatsApp para agendar a medição fina na obra.',
+      state: isClosedWork ? 'done' : 'active',
+    },
+    {
+      id: 'production',
+      stepNumber: 3,
+      title: 'Produção Certificada',
+      description: `Corte dos perfis, acabamentos e fabricação dos vidros sob medida. ${deadlineNote}`,
+      state: isClosedWork ? 'active' : 'pending',
+    },
+    {
+      id: 'installation',
+      stepNumber: 4,
+      title: 'Instalação & Garantia',
+      description:
+        'Montagem limpa, vedação técnica, vistoria final e ativação das garantias.',
+      state: 'pending',
+    },
+  ];
+}
+
 

@@ -9,17 +9,21 @@ import {
 } from '../data/seedData';
 import type {
   CatalogProduct,
+  ClientRecord,
   FinishColor,
   ForzaSettings,
   GlassType,
   LeftoverStockItem,
   PartnerBrand,
   Quote,
+  QuotePaymentTerms,
   QuoteStatus,
 } from '../types/forza';
 import {
   isPremiumPartnerBrand,
+  mergeClientsWithQuotes,
   mergeEssentialFinishColors,
+  upsertClientRecordFromQuote,
 } from '../utils/calculations';
 import { getSupabaseClient } from './supabaseClient';
 
@@ -31,10 +35,14 @@ export interface ForzaDatabaseState {
   finishColors: FinishColor[];
   leftovers: LeftoverStockItem[];
   quotes: Quote[];
+  clients: ClientRecord[];
 }
 
 const LOCAL_DB_KEY = 'forza_glass_db_v1';
 const ESSENTIAL_COLORS_SEEDED_KEY = 'forza_essential_colors_seeded_v1';
+let clientsTableAvailable = true;
+let quotesWarrantiesSupported = true;
+let settingsPixColumnsSupported = true;
 
 function hasSeededEssentialColors(): boolean {
   try {
@@ -110,6 +118,10 @@ function readLocalState(): ForzaDatabaseState {
               : { ...item, isPremium: isPremiumPartnerBrand(item.brandName) }
           ),
         })),
+        clients: mergeClientsWithQuotes(
+          parsed.clients ?? [],
+          parsed.quotes ?? DEFAULT_QUOTES
+        ),
       };
     }
   } catch {
@@ -123,6 +135,7 @@ function readLocalState(): ForzaDatabaseState {
     finishColors: DEFAULT_FINISH_COLORS,
     leftovers: DEFAULT_LEFTOVERS,
     quotes: DEFAULT_QUOTES,
+    clients: mergeClientsWithQuotes([], DEFAULT_QUOTES),
   };
   writeLocalState(initial);
   return initial;
@@ -155,6 +168,7 @@ export async function loadAllForzaData(): Promise<{
       colorsRes,
       leftoversRes,
       quotesRes,
+      clientsRes,
     ] = await Promise.all([
       client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
       client.from('partner_brands').select('*').order('name'),
@@ -163,7 +177,23 @@ export async function loadAllForzaData(): Promise<{
       client.from('finish_colors').select('*').order('name'),
       client.from('leftover_stock').select('*').order('created_at', { ascending: false }),
       client.from('quotes').select('*').order('created_at', { ascending: false }),
+      clientsTableAvailable
+        ? client.from('clients').select('*').order('updated_at', { ascending: false })
+        : Promise.resolve({ data: null, error: { message: 'clients table unavailable' } }),
     ]);
+
+    if (clientsRes.error) {
+      const msg = (clientsRes.error.message || '').toLowerCase();
+      const code = 'code' in clientsRes.error ? String(clientsRes.error.code || '') : '';
+      if (
+        code === 'PGRST205' ||
+        code === '42P01' ||
+        msg.includes('clients') ||
+        msg.includes('could not find the table')
+      ) {
+        clientsTableAvailable = false;
+      }
+    }
 
     if (
       settingsRes.error ||
@@ -201,8 +231,27 @@ export async function loadAllForzaData(): Promise<{
           infinitePayRates:
             sRow.infinite_pay_rates &&
             Object.keys(sRow.infinite_pay_rates).length > 0
-              ? sRow.infinite_pay_rates
+              ? {
+                  ...DEFAULT_SETTINGS.infinitePayRates,
+                  ...sRow.infinite_pay_rates,
+                  installments: {
+                    ...DEFAULT_SETTINGS.infinitePayRates.installments,
+                    ...(sRow.infinite_pay_rates.installments ?? {}),
+                  },
+                }
               : DEFAULT_SETTINGS.infinitePayRates,
+          pixKey:
+            sRow.pix_key ||
+            (typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+              ?.pixKey === 'string'
+              ? String((sRow.infinite_pay_rates as Record<string, unknown>).pixKey)
+              : local.settings.pixKey ?? ''),
+          pixHolder:
+            sRow.pix_holder ||
+            (typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+              ?.pixHolder === 'string'
+              ? String((sRow.infinite_pay_rates as Record<string, unknown>).pixHolder)
+              : local.settings.pixHolder ?? ''),
         }
       : local.settings;
 
@@ -297,32 +346,83 @@ export async function loadAllForzaData(): Promise<{
       createdAt: r.created_at ?? new Date().toISOString(),
     }));
 
-    const quotes: Quote[] = (quotesRes.data ?? []).map((r) => ({
-      id: r.id,
-      publicToken: r.public_token,
-      quoteNumber: r.quote_number,
-      status: r.status as QuoteStatus,
-      clientName: r.client_name,
-      clientPhone: r.client_phone ?? '',
-      clientAddress: r.client_address ?? '',
-      clientDocument: r.client_document ?? '',
-      visitDatetime: r.visit_datetime ?? '',
-      validityDays: Number(r.validity_days ?? 10),
-      validUntil: r.valid_until ?? '',
-      notes: r.notes ?? '',
-      items: Array.isArray(r.items) ? r.items : [],
-      warranties: Array.isArray(r.warranties)
-        ? r.warranties
-        : Array.isArray(r.pricing?.projectWarranties)
-        ? r.pricing.projectWarranties
-        : undefined,
-      internalCosts: r.internal_costs ?? local.quotes[0]?.internalCosts,
-      pricing: r.pricing ?? local.quotes[0]?.pricing,
-      stockCommitted: Boolean(r.stock_committed),
-      approvedAt: r.approved_at ?? null,
-      createdAt: r.created_at ?? new Date().toISOString(),
-      updatedAt: r.updated_at ?? new Date().toISOString(),
-    }));
+    const quotes: Quote[] = (quotesRes.data ?? []).map((r) => {
+      const pricingExtra = (r.pricing ?? {}) as Record<string, unknown>;
+      return {
+        id: r.id,
+        publicToken: r.public_token,
+        quoteNumber: r.quote_number,
+        status: r.status as QuoteStatus,
+        clientName: r.client_name,
+        clientPhone: r.client_phone ?? '',
+        clientZipCode:
+          r.client_zip_code ||
+          (typeof pricingExtra.projectClientZipCode === 'string'
+            ? pricingExtra.projectClientZipCode
+            : ''),
+        clientAddress: r.client_address ?? '',
+        clientDocument: r.client_document ?? '',
+        visitDatetime: r.visit_datetime ?? '',
+        executionDeadline:
+          r.execution_deadline ||
+          (typeof pricingExtra.projectExecutionDeadline === 'string'
+            ? pricingExtra.projectExecutionDeadline
+            : ''),
+        validityDays: Number(r.validity_days ?? 10),
+        validUntil: r.valid_until ?? '',
+        notes: r.notes ?? '',
+        items: Array.isArray(r.items) ? r.items : [],
+        warranties: Array.isArray(r.warranties)
+          ? r.warranties
+          : Array.isArray(pricingExtra.projectWarranties)
+          ? (pricingExtra.projectWarranties as Quote['warranties'])
+          : undefined,
+        paymentTerms:
+          (r.payment_terms && Object.keys(r.payment_terms).length > 0
+            ? (r.payment_terms as QuotePaymentTerms)
+            : (pricingExtra.projectPaymentTerms as QuotePaymentTerms | undefined)) ??
+          undefined,
+        internalCosts: r.internal_costs ?? local.quotes[0]?.internalCosts,
+        pricing: r.pricing ?? local.quotes[0]?.pricing,
+        stockCommitted: Boolean(r.stock_committed),
+        approvedAt: r.approved_at ?? null,
+        approvalCode:
+          r.approval_code ||
+          (typeof pricingExtra.projectApprovalCode === 'string'
+            ? pricingExtra.projectApprovalCode
+            : null),
+        createdAt: r.created_at ?? new Date().toISOString(),
+        updatedAt: r.updated_at ?? new Date().toISOString(),
+      };
+    });
+
+    const effectiveQuotes =
+      quotesRes.data && quotesRes.data.length > 0 ? quotes : local.quotes;
+
+    const remoteClients: ClientRecord[] =
+      !clientsRes.error && Array.isArray(clientsRes.data)
+        ? clientsRes.data.map((c) => ({
+            id: c.id,
+            name: c.name ?? '',
+            document: c.document ?? '',
+            phone: c.phone ?? '',
+            cep: c.cep ?? '',
+            address: c.address ?? '',
+            notes: c.notes ?? '',
+            createdAt: c.created_at ?? new Date().toISOString(),
+            updatedAt: c.updated_at ?? new Date().toISOString(),
+          }))
+        : [];
+
+    const combinedBaseClients =
+      remoteClients.length > 0
+        ? [
+            ...remoteClients,
+            ...local.clients.filter(
+              (lc) => !remoteClients.some((rc) => rc.id === lc.id)
+            ),
+          ]
+        : local.clients;
 
     const merged: ForzaDatabaseState = {
       settings,
@@ -331,7 +431,8 @@ export async function loadAllForzaData(): Promise<{
       glassTypes,
       finishColors,
       leftovers: leftoversRes.data ? leftovers : local.leftovers,
-      quotes: quotesRes.data && quotesRes.data.length > 0 ? quotes : local.quotes,
+      quotes: effectiveQuotes,
+      clients: mergeClientsWithQuotes(combinedBaseClients, effectiveQuotes),
     };
     writeLocalState(merged);
     return { data: merged, source: 'supabase' };
@@ -349,7 +450,12 @@ export async function saveSettingsToStore(settings: ForzaSettings): Promise<void
   if (!client) return;
 
   try {
-    await client.from('app_settings').upsert({
+    const ratesWithPixExtras = {
+      ...settings.infinitePayRates,
+      pixKey: settings.pixKey ?? '',
+      pixHolder: settings.pixHolder ?? '',
+    };
+    const payload: Record<string, unknown> = {
       id: 1,
       company_name: settings.companyName,
       slogan: settings.slogan,
@@ -363,9 +469,21 @@ export async function saveSettingsToStore(settings: ForzaSettings): Promise<void
       helper_daily_rate: settings.helperDailyRate,
       fuel_cost: settings.fuelCost,
       insumos_percent: settings.insumosPercent,
-      infinite_pay_rates: settings.infinitePayRates,
+      infinite_pay_rates: ratesWithPixExtras,
+      ...(settingsPixColumnsSupported
+        ? {
+            pix_key: settings.pixKey ?? '',
+            pix_holder: settings.pixHolder ?? '',
+          }
+        : {}),
       updated_at: new Date().toISOString(),
-    });
+    };
+    const { error } = await client.from('app_settings').upsert(payload);
+    if (error && error.message.toLowerCase().includes('pix_')) {
+      settingsPixColumnsSupported = false;
+      const { pix_key: _k, pix_holder: _h, ...fallbackPayload } = payload;
+      await client.from('app_settings').upsert(fallbackPayload);
+    }
   } catch {
     // local state already saved
   }
@@ -589,20 +707,82 @@ export async function deleteLeftoverFromStore(id: string): Promise<void> {
   }
 }
 
+export async function upsertClientToStore(clientRecord: ClientRecord): Promise<void> {
+  const local = readLocalState();
+  const idx = local.clients.findIndex((c) => c.id === clientRecord.id);
+  if (idx >= 0) local.clients[idx] = clientRecord;
+  else local.clients.unshift(clientRecord);
+  writeLocalState(local);
+
+  const client = getSupabaseClient();
+  if (!client || !clientsTableAvailable) return;
+  try {
+    const { error } = await client.from('clients').upsert({
+      id: clientRecord.id,
+      name: clientRecord.name,
+      document: clientRecord.document,
+      phone: clientRecord.phone,
+      cep: clientRecord.cep,
+      address: clientRecord.address,
+      notes: clientRecord.notes ?? '',
+      created_at: clientRecord.createdAt,
+      updated_at: clientRecord.updatedAt,
+    });
+    if (error && (error.code === 'PGRST205' || error.message.toLowerCase().includes('clients'))) {
+      clientsTableAvailable = false;
+    }
+  } catch {
+    // ignore if table not yet created in Supabase; local cache persists seamlessly
+  }
+}
+
+export async function deleteClientFromStore(id: string): Promise<void> {
+  const local = readLocalState();
+  local.clients = local.clients.filter((c) => c.id !== id);
+  writeLocalState(local);
+
+  const client = getSupabaseClient();
+  if (!client || !clientsTableAvailable) return;
+  try {
+    const { error } = await client.from('clients').delete().eq('id', id);
+    if (error && (error.code === 'PGRST205' || error.message.toLowerCase().includes('clients'))) {
+      clientsTableAvailable = false;
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export async function upsertQuoteToStore(quote: Quote): Promise<void> {
   const local = readLocalState();
   const idx = local.quotes.findIndex((q) => q.id === quote.id);
   if (idx >= 0) local.quotes[idx] = quote;
   else local.quotes.unshift(quote);
+
+  const { clients: nextClients, savedClient } = upsertClientRecordFromQuote(
+    local.clients ?? [],
+    quote
+  );
+  local.clients = nextClients;
   writeLocalState(local);
 
   const client = getSupabaseClient();
   if (!client) return;
   try {
-    const pricingWithWarranties =
-      quote.warranties !== undefined
-        ? { ...quote.pricing, projectWarranties: quote.warranties }
-        : quote.pricing;
+    const pricingWithExtras = {
+      ...quote.pricing,
+      ...(quote.warranties !== undefined ? { projectWarranties: quote.warranties } : {}),
+      ...(quote.executionDeadline !== undefined
+        ? { projectExecutionDeadline: quote.executionDeadline }
+        : {}),
+      ...(quote.clientZipCode !== undefined
+        ? { projectClientZipCode: quote.clientZipCode }
+        : {}),
+      ...(quote.paymentTerms !== undefined
+        ? { projectPaymentTerms: quote.paymentTerms }
+        : {}),
+      ...(quote.approvalCode ? { projectApprovalCode: quote.approvalCode } : {}),
+    };
     const payload = {
       id: quote.id,
       public_token: quote.publicToken,
@@ -617,9 +797,9 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
       valid_until: quote.validUntil,
       notes: quote.notes,
       items: quote.items,
-      warranties: quote.warranties ?? [],
+      ...(quotesWarrantiesSupported ? { warranties: quote.warranties ?? [] } : {}),
       internal_costs: quote.internalCosts,
-      pricing: pricingWithWarranties,
+      pricing: pricingWithExtras,
       stock_committed: quote.stockCommitted,
       approved_at: quote.approvedAt,
       created_at: quote.createdAt,
@@ -627,8 +807,29 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
     };
     const { error } = await client.from('quotes').upsert(payload);
     if (error && error.message.toLowerCase().includes('warranties')) {
-      const { warranties: _omitWarranties, ...fallbackPayload } = payload;
+      quotesWarrantiesSupported = false;
+      const { warranties: _omitWarranties, ...fallbackPayload } = payload as Record<string, unknown>;
       await client.from('quotes').upsert(fallbackPayload);
+    }
+
+    if (savedClient && clientsTableAvailable) {
+      const { error: clientErr } = await client.from('clients').upsert({
+        id: savedClient.id,
+        name: savedClient.name,
+        document: savedClient.document,
+        phone: savedClient.phone,
+        cep: savedClient.cep,
+        address: savedClient.address,
+        notes: savedClient.notes ?? '',
+        created_at: savedClient.createdAt,
+        updated_at: savedClient.updatedAt,
+      });
+      if (
+        clientErr &&
+        (clientErr.code === 'PGRST205' || clientErr.message.toLowerCase().includes('clients'))
+      ) {
+        clientsTableAvailable = false;
+      }
     }
   } catch {
     // ignore
@@ -686,6 +887,7 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
 
     if (quoteRes.data) {
       const r = quoteRes.data;
+      const pricingExtra = (r.pricing ?? {}) as Record<string, unknown>;
       const quote: Quote = {
         id: r.id,
         publicToken: r.public_token,
@@ -693,22 +895,42 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
         status: r.status as QuoteStatus,
         clientName: r.client_name,
         clientPhone: r.client_phone ?? '',
+        clientZipCode:
+          r.client_zip_code ||
+          (typeof pricingExtra.projectClientZipCode === 'string'
+            ? pricingExtra.projectClientZipCode
+            : ''),
         clientAddress: r.client_address ?? '',
         clientDocument: r.client_document ?? '',
         visitDatetime: r.visit_datetime ?? '',
+        executionDeadline:
+          r.execution_deadline ||
+          (typeof pricingExtra.projectExecutionDeadline === 'string'
+            ? pricingExtra.projectExecutionDeadline
+            : ''),
         validityDays: Number(r.validity_days ?? 10),
         validUntil: r.valid_until ?? '',
         notes: r.notes ?? '',
         items: Array.isArray(r.items) ? r.items : [],
         warranties: Array.isArray(r.warranties)
           ? r.warranties
-          : Array.isArray(r.pricing?.projectWarranties)
-          ? r.pricing.projectWarranties
+          : Array.isArray(pricingExtra.projectWarranties)
+          ? (pricingExtra.projectWarranties as Quote['warranties'])
           : undefined,
+        paymentTerms:
+          (r.payment_terms && Object.keys(r.payment_terms).length > 0
+            ? (r.payment_terms as QuotePaymentTerms)
+            : (pricingExtra.projectPaymentTerms as QuotePaymentTerms | undefined)) ??
+          undefined,
         internalCosts: r.internal_costs,
         pricing: r.pricing,
         stockCommitted: Boolean(r.stock_committed),
         approvedAt: r.approved_at ?? null,
+        approvalCode:
+          r.approval_code ||
+          (typeof pricingExtra.projectApprovalCode === 'string'
+            ? pricingExtra.projectApprovalCode
+            : null),
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -723,6 +945,18 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
             instagramUrl: sRow.instagram_url ?? local.settings.instagramUrl,
             institutionalStory:
               sRow.institutional_story || local.settings.institutionalStory,
+            pixKey:
+              sRow.pix_key ||
+              (typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+                ?.pixKey === 'string'
+                ? String((sRow.infinite_pay_rates as Record<string, unknown>).pixKey)
+                : local.settings.pixKey ?? ''),
+            pixHolder:
+              sRow.pix_holder ||
+              (typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+                ?.pixHolder === 'string'
+                ? String((sRow.infinite_pay_rates as Record<string, unknown>).pixHolder)
+                : local.settings.pixHolder ?? ''),
           }
         : local.settings;
 

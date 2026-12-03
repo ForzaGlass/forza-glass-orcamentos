@@ -15,6 +15,7 @@ import {
   testSupabaseConnection,
   uploadImageAsset,
 } from '../services/supabaseClient';
+import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 import { ForzaLogo, isLegacyFullBannerLogo } from './BrandVisuals';
 
 interface SettingsAdminProps {
@@ -40,6 +41,8 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
     null
   );
   const [copiedSql, setCopiedSql] = useState(false);
+  const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
+    useActionFeedback(950);
 
   const handleLogoUpload = async (file: File | undefined) => {
     if (!file) return;
@@ -57,6 +60,8 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
     setSaving(true);
     try {
       await onSaveSettings(form);
+      triggerHapticFeedback('confirm');
+      triggerVisualFeedback('save-settings');
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 3000);
     } finally {
@@ -79,10 +84,12 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
   };
 
   const handleCopySql = async () => {
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('copy-sql');
+    setCopiedSql(true);
+    setTimeout(() => setCopiedSql(false), 2500);
     try {
-      await navigator.clipboard.writeText(SUPABASE_SQL_SCRIPT);
-      setCopiedSql(true);
-      setTimeout(() => setCopiedSql(false), 2500);
+      await navigator.clipboard?.writeText(SUPABASE_SQL_SCRIPT);
     } catch {
       // ignore
     }
@@ -222,6 +229,40 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
                   })
                 }
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-2">
+              <label
+                htmlFor="settings-pix-key"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Chave Pix Oficial (Sinal / Pagamentos)
+              </label>
+              <input
+                id="settings-pix-key"
+                type="text"
+                value={form.pixKey ?? ''}
+                onChange={(e) => setForm({ ...form, pixKey: e.target.value })}
+                placeholder="Ex: CNPJ, telefone (21) 99713-9312 ou e-mail Pix"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-pix-holder"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Favorecido / Banco do Pix
+              </label>
+              <input
+                id="settings-pix-holder"
+                type="text"
+                value={form.pixHolder ?? ''}
+                onChange={(e) => setForm({ ...form, pixHolder: e.target.value })}
+                placeholder="Ex: Forza Glass Ltda · Banco Inter"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
               />
             </div>
           </div>
@@ -408,10 +449,24 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-sm font-semibold transition-colors cursor-pointer"
+            data-save-settings-btn="true"
+            className={`inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-xl text-white text-sm font-semibold transition-colors cursor-pointer ${
+              activeFeedbackKey === 'save-settings'
+                ? 'bg-[#008EC4] animate-forza-pulse'
+                : 'bg-[#00A8E8] hover:bg-[#0093CC]'
+            }`}
           >
-            <Save className="w-4 h-4" />
-            <span>{saving ? 'Salvando...' : 'Salvar Configurações'}</span>
+            {activeFeedbackKey === 'save-settings' ? (
+              <>
+                <Check className="w-4 h-4" />
+                <span>Configurações Salvas!</span>
+              </>
+            ) : (
+              <>
+                <Save className="w-4 h-4" />
+                <span>{saving ? 'Salvando...' : 'Salvar Configurações'}</span>
+              </>
+            )}
           </button>
         </div>
       </form>
@@ -428,14 +483,22 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
           <button
             type="button"
             onClick={handleCopySql}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer self-start"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg text-xs font-semibold cursor-pointer self-start ${
+              copiedSql || activeFeedbackKey === 'copy-sql'
+                ? 'bg-[#0284C7] text-white animate-forza-pulse'
+                : 'bg-slate-900 text-white hover:bg-slate-800 transition-colors'
+            }`}
           >
-            {copiedSql ? (
-              <Check className="w-3.5 h-3.5 text-[#00A8E8]" />
+            {copiedSql || activeFeedbackKey === 'copy-sql' ? (
+              <Check className="w-3.5 h-3.5 text-white" />
             ) : (
               <Copy className="w-3.5 h-3.5" />
             )}
-            <span>{copiedSql ? 'Script SQL Copiado!' : 'Copiar Script SQL Completo'}</span>
+            <span>
+              {copiedSql || activeFeedbackKey === 'copy-sql'
+                ? 'Script SQL Copiado!'
+                : 'Copiar Script SQL Completo'}
+            </span>
           </button>
         </div>
 
