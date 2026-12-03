@@ -1,29 +1,31 @@
-import type {
-  BarCutPlan,
-  CatalogProduct,
-  ClientRecord,
-  CurtainSegment,
-  CurtainShape,
-  FinishColor,
-  GlassCurtainConfig,
-  GlassCurtainLateralSide,
-  GlassCurtainLayout,
-  GlassCurtainStackingPoint,
-  GlassType,
-  InfinitePayRates,
-  InstallmentOption,
-  LeftoverStockItem,
-  PartnerBrand,
-  PaymentTermsSummary,
-  ProfitSimulatorMode,
-  Quote,
-  QuoteInternalCosts,
-  QuoteItem,
-  QuotePaymentTerms,
-  QuotePricing,
-  QuoteStatus,
-  WarrantyEntry,
-  WarrantyUnit,
+import {
+  PROJECT_EXECUTION_STAGES,
+  type BarCutPlan,
+  type CatalogProduct,
+  type ClientRecord,
+  type CurtainSegment,
+  type CurtainShape,
+  type FinishColor,
+  type GlassCurtainConfig,
+  type GlassCurtainLateralSide,
+  type GlassCurtainLayout,
+  type GlassCurtainStackingPoint,
+  type GlassType,
+  type InfinitePayRates,
+  type InstallmentOption,
+  type LeftoverStockItem,
+  type PartnerBrand,
+  type PaymentTermsSummary,
+  type ProfitSimulatorMode,
+  type ProjectExecutionStage,
+  type Quote,
+  type QuoteInternalCosts,
+  type QuoteItem,
+  type QuotePaymentTerms,
+  type QuotePricing,
+  type QuoteStatus,
+  type WarrantyEntry,
+  type WarrantyUnit,
 } from '../types/forza';
 
 /**
@@ -1626,7 +1628,7 @@ export function mergeClientsWithQuotes(
 }
 
 export interface ApprovalTimelineStep {
-  id: 'approved' | 'inspection' | 'production' | 'installation';
+  id: 'approved' | 'inspection' | 'production' | 'installation' | 'client_review';
   stepNumber: number;
   title: string;
   description: string;
@@ -1660,11 +1662,48 @@ export function generateApprovalProtocolCode(
   return `FG-${shortNum}-${suffix}`;
 }
 
+export function resolveEffectiveExecutionStage(
+  status: QuoteStatus,
+  executionStage?: ProjectExecutionStage | null
+): ProjectExecutionStage {
+  if (
+    executionStage &&
+    PROJECT_EXECUTION_STAGES.some((s) => s.id === executionStage)
+  ) {
+    return executionStage;
+  }
+  return status === 'Obra Fechada' ? 'producao_certificada' : 'conferencia_tecnica';
+}
+
+export function getNextExecutionStage(
+  current: ProjectExecutionStage
+): ProjectExecutionStage | null {
+  const order: ProjectExecutionStage[] = [
+    'conferencia_tecnica',
+    'producao_certificada',
+    'instalacao',
+    'vistoria_cliente',
+    'concluido',
+  ];
+  const idx = order.indexOf(current);
+  if (idx < 0 || idx >= order.length - 1) return null;
+  return order[idx + 1];
+}
+
 export function resolveApprovalTimelineSteps(
   status: QuoteStatus,
-  executionDeadline?: string
+  executionDeadline?: string,
+  executionStage?: ProjectExecutionStage | null
 ): ApprovalTimelineStep[] {
-  const isClosedWork = status === 'Obra Fechada';
+  const effectiveStage = resolveEffectiveExecutionStage(status, executionStage);
+  const stageOrder: Record<ProjectExecutionStage, number> = {
+    conferencia_tecnica: 1,
+    producao_certificada: 2,
+    instalacao: 3,
+    vistoria_cliente: 4,
+    concluido: 5,
+  };
+  const order = stageOrder[effectiveStage];
   const deadlineNote = executionDeadline?.trim()
     ? `Prazo previsto: ${executionDeadline.trim()}.`
     : 'Dentro do prazo combinado na proposta.';
@@ -1683,22 +1722,30 @@ export function resolveApprovalTimelineSteps(
       title: 'Conferência Técnica',
       description:
         'Nossa equipe entra em contato pelo WhatsApp para agendar a medição fina na obra.',
-      state: isClosedWork ? 'done' : 'active',
+      state: order > 1 ? 'done' : 'active',
     },
     {
       id: 'production',
       stepNumber: 3,
       title: 'Produção Certificada',
       description: `Corte dos perfis, acabamentos e fabricação dos vidros sob medida. ${deadlineNote}`,
-      state: isClosedWork ? 'active' : 'pending',
+      state: order > 2 ? 'done' : order === 2 ? 'active' : 'pending',
     },
     {
       id: 'installation',
       stepNumber: 4,
-      title: 'Instalação & Garantia',
+      title: 'Instalação em Obra',
       description:
-        'Montagem limpa, vedação técnica, vistoria final e ativação das garantias.',
-      state: 'pending',
+        'Equipe técnica em campo realizando montagem limpa, nivelamento e vedação.',
+      state: order > 3 ? 'done' : order === 3 ? 'active' : 'pending',
+    },
+    {
+      id: 'client_review',
+      stepNumber: 5,
+      title: 'Vistoria com o Cliente',
+      description:
+        'Conferência final ponto a ponto com o cliente na obra e ativação oficial das garantias.',
+      state: order > 4 ? 'done' : order === 4 ? 'active' : 'pending',
     },
   ];
 }

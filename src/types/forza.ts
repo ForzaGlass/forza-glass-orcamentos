@@ -15,6 +15,57 @@ export const QUOTE_STATUSES: QuoteStatus[] = [
   'Perdido',
 ];
 
+export type ProjectExecutionStage =
+  | 'conferencia_tecnica'
+  | 'producao_certificada'
+  | 'instalacao'
+  | 'vistoria_cliente'
+  | 'concluido';
+
+export const PROJECT_EXECUTION_STAGES: {
+  id: ProjectExecutionStage;
+  stepNumber: number;
+  label: string;
+  shortLabel: string;
+  clientHeadline: string;
+}[] = [
+  {
+    id: 'conferencia_tecnica',
+    stepNumber: 2,
+    label: 'Etapa 2 · Conferência Técnica',
+    shortLabel: 'Conferência Técnica',
+    clientHeadline: 'Proposta Aprovada — Conferência Técnica em Andamento',
+  },
+  {
+    id: 'producao_certificada',
+    stepNumber: 3,
+    label: 'Etapa 3 · Produção Certificada',
+    shortLabel: 'Produção Certificada',
+    clientHeadline: 'Pedido Confirmado — Em Produção Certificada',
+  },
+  {
+    id: 'instalacao',
+    stepNumber: 4,
+    label: 'Etapa 4 · Instalação em Obra',
+    shortLabel: 'Instalação em Obra',
+    clientHeadline: 'Equipe em Campo — Instalação em Andamento',
+  },
+  {
+    id: 'vistoria_cliente',
+    stepNumber: 5,
+    label: 'Etapa 5 · Vistoria com o Cliente',
+    shortLabel: 'Vistoria com o Cliente',
+    clientHeadline: 'Instalação Concluída — Vistoria com o Cliente',
+  },
+  {
+    id: 'concluido',
+    stepNumber: 5,
+    label: 'Concluído · Garantia Oficial Ativa',
+    shortLabel: 'Obra Concluída',
+    clientHeadline: 'Obra Entregue — Vistoria Aprovada & Garantia Ativa',
+  },
+];
+
 export type ProductCategory =
   | 'Cortina de Vidro'
   | 'Box'
@@ -306,6 +357,7 @@ export interface Quote {
   stockCommitted: boolean;
   approvedAt: string | null;
   approvalCode?: string | null;
+  executionStage?: ProjectExecutionStage;
   createdAt: string;
   updatedAt: string;
 }

@@ -17,6 +17,7 @@ import type {
   GlassType,
   LeftoverStockItem,
   PartnerBrand,
+  ProjectExecutionStage,
   Quote,
   QuoteStatus,
 } from './types/forza';
@@ -181,6 +182,7 @@ export default function App() {
             clientDocument: docNumber,
             approvedAt: publicData.quote!.approvedAt || nowIso,
             approvalCode: protocolCode,
+            executionStage: 'conferencia_tecnica',
             updatedAt: nowIso,
           };
           await upsertQuoteToStore(updated);
@@ -237,6 +239,7 @@ export default function App() {
             clientDocument: docNumber,
             approvedAt: previewQuote.approvedAt || nowIso,
             approvalCode: protocolCode,
+            executionStage: 'conferencia_tecnica',
             updatedAt: nowIso,
           };
           await upsertQuoteToStore(updated);
@@ -281,12 +284,22 @@ export default function App() {
         )
       : quote.approvalCode ?? null;
 
+    const nextStageOnClose: ProjectExecutionStage | undefined =
+      newStatus === 'Obra Fechada'
+        ? !quote.executionStage || quote.executionStage === 'conferencia_tecnica'
+          ? 'producao_certificada'
+          : quote.executionStage
+        : newStatus === 'Aguardando Confirmação'
+        ? quote.executionStage ?? 'conferencia_tecnica'
+        : quote.executionStage;
+
     if (newStatus === 'Obra Fechada' && !quote.stockCommitted) {
       const result = applyStockCommitForClosedWork(
         {
           ...quote,
           approvedAt: quote.approvedAt || nowIso,
           approvalCode: ensuredApprovalCode,
+          executionStage: nextStageOnClose,
         },
         state.leftovers
       );
@@ -320,6 +333,77 @@ export default function App() {
       status: newStatus,
       approvedAt: shouldHaveCode ? quote.approvedAt || nowIso : quote.approvedAt ?? null,
       approvalCode: ensuredApprovalCode,
+      executionStage: nextStageOnClose,
+      updatedAt: nowIso,
+    };
+    await upsertQuoteToStore(updated);
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            quotes: prev.quotes.map((q) => (q.id === updated.id ? updated : q)),
+          }
+        : prev
+    );
+  };
+
+  const handleChangeExecutionStage = async (
+    quote: Quote,
+    newStage: ProjectExecutionStage
+  ) => {
+    const nowIso = new Date().toISOString();
+    const shouldAutoClose =
+      newStage !== 'conferencia_tecnica' && quote.status === 'Aguardando Confirmação';
+    const targetStatus: QuoteStatus = shouldAutoClose ? 'Obra Fechada' : quote.status;
+    const ensuredApprovalCode =
+      quote.approvalCode ||
+      generateApprovalProtocolCode(
+        quote.quoteNumber,
+        quote.clientDocument || quote.publicToken,
+        quote.approvedAt || nowIso
+      );
+
+    if (targetStatus === 'Obra Fechada' && !quote.stockCommitted) {
+      const result = applyStockCommitForClosedWork(
+        {
+          ...quote,
+          approvedAt: quote.approvedAt || nowIso,
+          approvalCode: ensuredApprovalCode,
+          executionStage: newStage,
+        },
+        state.leftovers
+      );
+      await upsertQuoteToStore(result.updatedQuote);
+      for (const remId of result.removedIds) {
+        await deleteLeftoverFromStore(remId);
+      }
+      for (const added of result.addedLeftovers) {
+        await upsertLeftoverToStore(added);
+      }
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              quotes: prev.quotes.map((q) =>
+                q.id === result.updatedQuote.id ? result.updatedQuote : q
+              ),
+              leftovers: result.updatedLeftovers,
+            }
+          : prev
+      );
+      setStockNotice(
+        `Obra ${quote.quoteNumber} avançada e estoque atualizado (${result.removedIds.length} baixa(s), ${result.addedLeftovers.length} nova(s) sobra(s)).`
+      );
+      setTimeout(() => setStockNotice(null), 5000);
+      return;
+    }
+
+    const updated: Quote = {
+      ...quote,
+      status: targetStatus,
+      approvedAt: quote.approvedAt || nowIso,
+      approvalCode: ensuredApprovalCode,
+      executionStage: newStage,
       updatedAt: nowIso,
     };
     await upsertQuoteToStore(updated);
@@ -500,6 +584,7 @@ export default function App() {
             }}
             onPreviewPublicQuote={(quote) => setPreviewQuote(quote)}
             onChangeStatus={handleChangeQuoteStatus}
+            onChangeExecutionStage={handleChangeExecutionStage}
             onDeleteQuote={handleDeleteQuote}
           />
         )}

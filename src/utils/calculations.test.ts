@@ -19,12 +19,14 @@ import {
   formatKitVarasLabel,
   formatWarrantyDuration,
   generateApprovalProtocolCode,
+  getNextExecutionStage,
   isPremiumPartnerBrand,
   isValidCep,
   mergeEssentialFinishColors,
   parseDecimalInput,
   parseTechnicalBullets,
   resolveApprovalTimelineSteps,
+  resolveEffectiveExecutionStage,
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
@@ -1122,7 +1124,7 @@ test('CEP formatting/validation and upsertClientRecordFromQuote deduplicate by C
   assert.equal(second.clients[0].phone, '(21) 99888-9999');
 });
 
-test('generateApprovalProtocolCode produces stable protocol IDs and resolveApprovalTimelineSteps maps 4 progress stages', () => {
+test('generateApprovalProtocolCode produces stable protocol IDs and resolveApprovalTimelineSteps maps 5 progress stages', () => {
   const codeA = generateApprovalProtocolCode('FG-2026-428', '52998224725', '2026-12-03T12:00:00Z');
   const codeA2 = generateApprovalProtocolCode('FG-2026-428', '52998224725', '2026-12-03T12:00:00Z');
   const codeB = generateApprovalProtocolCode('FG-2026-429', '52998224725', '2026-12-03T12:00:00Z');
@@ -1130,17 +1132,46 @@ test('generateApprovalProtocolCode produces stable protocol IDs and resolveAppro
   assert.match(codeA, /^FG-428-[A-Z0-9]{4}$/);
   assert.notEqual(codeA, codeB);
 
+  assert.equal(resolveEffectiveExecutionStage('Aguardando Confirmação'), 'conferencia_tecnica');
+  assert.equal(resolveEffectiveExecutionStage('Obra Fechada'), 'producao_certificada');
+  assert.equal(getNextExecutionStage('producao_certificada'), 'instalacao');
+  assert.equal(getNextExecutionStage('instalacao'), 'vistoria_cliente');
+  assert.equal(getNextExecutionStage('vistoria_cliente'), 'concluido');
+  assert.equal(getNextExecutionStage('concluido'), null);
+
   const awaitingSteps = resolveApprovalTimelineSteps('Aguardando Confirmação', '15 dias úteis');
-  assert.equal(awaitingSteps.length, 4);
+  assert.equal(awaitingSteps.length, 5);
   assert.equal(awaitingSteps[0].state, 'done');
   assert.equal(awaitingSteps[1].state, 'active');
   assert.equal(awaitingSteps[2].state, 'pending');
+  assert.equal(awaitingSteps[3].state, 'pending');
+  assert.equal(awaitingSteps[4].state, 'pending');
 
   const closedSteps = resolveApprovalTimelineSteps('Obra Fechada', '20 dias úteis');
   assert.equal(closedSteps[0].state, 'done');
   assert.equal(closedSteps[1].state, 'done');
   assert.equal(closedSteps[2].state, 'active');
+  assert.equal(closedSteps[3].state, 'pending');
+  assert.equal(closedSteps[4].state, 'pending');
   assert.match(closedSteps[2].description, /20 dias úteis/);
+
+  const installingSteps = resolveApprovalTimelineSteps('Obra Fechada', '20 dias úteis', 'instalacao');
+  assert.deepEqual(
+    installingSteps.map((s) => s.state),
+    ['done', 'done', 'done', 'active', 'pending']
+  );
+
+  const reviewSteps = resolveApprovalTimelineSteps('Obra Fechada', '20 dias úteis', 'vistoria_cliente');
+  assert.deepEqual(
+    reviewSteps.map((s) => s.state),
+    ['done', 'done', 'done', 'done', 'active']
+  );
+
+  const doneSteps = resolveApprovalTimelineSteps('Obra Fechada', '20 dias úteis', 'concluido');
+  assert.deepEqual(
+    doneSteps.map((s) => s.state),
+    ['done', 'done', 'done', 'done', 'done']
+  );
 });
 
 test('buildApprovalConfirmationMessage includes protocol code, client document and deposit status', () => {

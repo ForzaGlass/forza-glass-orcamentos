@@ -22,13 +22,14 @@ import {
   Copy,
   MessageSquare,
 } from 'lucide-react';
-import type {
-  CatalogProduct,
-  ForzaSettings,
-  GlassType,
-  PartnerBrand,
-  Quote,
-  QuoteItem,
+import {
+  PROJECT_EXECUTION_STAGES,
+  type CatalogProduct,
+  type ForzaSettings,
+  type GlassType,
+  type PartnerBrand,
+  type Quote,
+  type QuoteItem,
 } from '../types/forza';
 import {
   buildGlassCurtainConfigFromItem,
@@ -43,6 +44,7 @@ import {
   isPremiumPartnerBrand,
   parseTechnicalBullets,
   resolveApprovalTimelineSteps,
+  resolveEffectiveExecutionStage,
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
@@ -433,8 +435,21 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
       )
     : '';
 
+  const effectiveExecutionStage = resolveEffectiveExecutionStage(
+    quote.status,
+    quote.executionStage
+  );
+
+  const stageInfo =
+    PROJECT_EXECUTION_STAGES.find((s) => s.id === effectiveExecutionStage) ??
+    PROJECT_EXECUTION_STAGES[0];
+
   const approvalSteps = isAlreadyApproved
-    ? resolveApprovalTimelineSteps(quote.status, quote.executionDeadline)
+    ? resolveApprovalTimelineSteps(
+        quote.status,
+        quote.executionDeadline,
+        quote.executionStage
+      )
     : [];
 
   const paymentSummary = quote.pricing.paymentSummary;
@@ -566,9 +581,7 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                 <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
                 <div>
                   <span className="font-semibold">
-                    {quote.status === 'Obra Fechada'
-                      ? 'Pedido Confirmado — Em Produção Certificada'
-                      : 'Proposta Aprovada — Aguardando Confirmação da Equipe'}
+                    {stageInfo.clientHeadline}
                   </span>
                   {quote.clientDocument && (
                     <span className="block text-xs text-emerald-300 font-mono mt-0.5 tabular-nums">
@@ -602,8 +615,10 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
-                    {quote.status === 'Obra Fechada'
-                      ? 'Pedido Confirmado · Obra Fechada'
+                    {effectiveExecutionStage === 'concluido'
+                      ? 'Obra Concluída · Garantia Ativa'
+                      : quote.status === 'Obra Fechada'
+                      ? `Pedido Confirmado · ${stageInfo.shortLabel}`
                       : 'Pedido Registrado · Próximos Passos'}
                   </span>
                 </div>
@@ -611,7 +626,9 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                   Acompanhamento do Seu Projeto
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Guarde seu código de protocolo e envie a confirmação para agendarmos a conferência técnica em obra.
+                  {effectiveExecutionStage === 'concluido'
+                    ? 'Todas as 5 etapas foram concluídas e suas garantias técnicas Forza Glass estão oficialmente ativas.'
+                    : 'Acompanhe em tempo real cada etapa da sua obra pelo código de protocolo abaixo.'}
                 </p>
               </div>
 
@@ -654,12 +671,17 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
               )}
             </div>
 
-            {/* 4-Step Visual Progress Timeline */}
+            {/* 5-Step Visual Progress Timeline */}
             <div data-approval-timeline="true" className="space-y-3">
-              <div className="text-xs font-semibold text-slate-700">
-                Etapas do Atendimento Forza Glass
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700">
+                <span>Etapas do Atendimento Forza Glass</span>
+                <span className="font-mono text-[11px] text-[#0077A8] tabular-nums">
+                  {effectiveExecutionStage === 'concluido'
+                    ? '5 de 5 etapas concluídas'
+                    : `Etapa ${stageInfo.stepNumber} de 5 · ${stageInfo.shortLabel}`}
+                </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 {approvalSteps.map((step) => {
                   const isDone = step.state === 'done';
                   const isActive = step.state === 'active';

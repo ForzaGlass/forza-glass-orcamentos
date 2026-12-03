@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
+  PROJECT_EXECUTION_STAGES,
   QUOTE_STATUSES,
   type CatalogProduct,
   type ClientRecord,
@@ -43,6 +44,7 @@ import {
   type PartnerBrand,
   type ProductCategory,
   type ProfitSimulatorMode,
+  type ProjectExecutionStage,
   type ProjectWarrantyItem,
   type Quote,
   type QuoteItem,
@@ -74,6 +76,7 @@ import {
   mapCurtainLayoutToShape,
   normalizeCepDigits,
   parseDecimalInput,
+  resolveEffectiveExecutionStage,
   resolveGlassCurtainSummary,
   roundCurrency,
 } from '../utils/calculations';
@@ -151,6 +154,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [status, setStatus] = useState<QuoteStatus>(
     initialQuote?.status ?? 'Orçamento Enviado'
   );
+  const [executionStage, setExecutionStage] = useState<
+    ProjectExecutionStage | undefined
+  >(initialQuote?.executionStage);
   const [selectedClientId, setSelectedClientId] = useState('');
   const [clientName, setClientName] = useState(
     initialQuote?.clientName ?? initialClient?.name ?? ''
@@ -1232,6 +1238,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     stockCommitted: initialQuote?.stockCommitted ?? false,
     approvedAt: initialQuote?.approvedAt ?? null,
     approvalCode: initialQuote?.approvalCode ?? null,
+    executionStage:
+      status === 'Aguardando Confirmação' || status === 'Obra Fechada'
+        ? resolveEffectiveExecutionStage(status, executionStage)
+        : executionStage,
     createdAt: initialQuote?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
@@ -1656,7 +1666,21 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   </label>
                   <select
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as QuoteStatus)}
+                    onChange={(e) => {
+                      const next = e.target.value as QuoteStatus;
+                      setStatus(next);
+                      if (
+                        next === 'Obra Fechada' &&
+                        (!executionStage || executionStage === 'conferencia_tecnica')
+                      ) {
+                        setExecutionStage('producao_certificada');
+                      } else if (
+                        next === 'Aguardando Confirmação' &&
+                        !executionStage
+                      ) {
+                        setExecutionStage('conferencia_tecnica');
+                      }
+                    }}
                     className="w-full px-3 py-2 text-sm font-medium border border-slate-200 rounded-lg bg-white"
                   >
                     {QUOTE_STATUSES.map((st) => (
@@ -1666,6 +1690,36 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     ))}
                   </select>
                 </div>
+
+                {(status === 'Aguardando Confirmação' ||
+                  status === 'Obra Fechada') && (
+                  <div className="sm:col-span-12 pt-1">
+                    <label
+                      htmlFor="builder-execution-stage"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
+                      Etapa da Obra (Acompanhamento no Link do Cliente)
+                    </label>
+                    <select
+                      id="builder-execution-stage"
+                      data-builder-execution-stage="true"
+                      value={resolveEffectiveExecutionStage(status, executionStage)}
+                      onChange={(e) => {
+                        triggerHapticFeedback('light');
+                        setExecutionStage(
+                          e.target.value as ProjectExecutionStage
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-sm font-medium border border-[#00A8E8]/40 rounded-lg bg-cyan-50/40 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                    >
+                      {PROJECT_EXECUTION_STAGES.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="sm:col-span-2">
@@ -2911,12 +2965,15 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                           : ''
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3.5">
+                        <div
+                          data-quote-item-specs={idx}
+                          className="flex-1 min-w-0 space-y-1.5"
+                        >
                           <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                             <span>
                               {idx + 1}. {item.productName}{' '}
-                              <span className="font-mono text-xs font-medium text-slate-500">
+                              <span className="font-mono text-xs font-medium text-slate-500 whitespace-nowrap">
                                 ({item.quantity}x)
                               </span>
                             </span>
@@ -2943,25 +3000,67 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                               </span>
                             )}
                           </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {formatMeters(item.widthMeters)} ×{' '}
-                            {formatMeters(item.heightMeters)} ·{' '}
-                            {item.sheetCount ?? 1}{' '}
-                            {(item.sheetCount ?? 1) === 1 ? 'folha' : 'folhas'}
-                            {item.billedAreaM2 !== undefined
-                              ? ` (${formatAreaM2(item.billedAreaM2)})`
-                              : ''}{' '}
-                            · {item.colorName} · {item.glassTypeName}
-                            {item.floorLevel !== null && item.floorLevel !== undefined
-                              ? ` · ${formatFloorLevelLabel(item.floorLevel)}`
-                              : ''}
-                            {item.glassBrandName ? ` (${item.glassBrandName})` : ''}
-                            {item.brandName ? ` · ${item.brandName}` : ''}
-                            {(item.detailPhotos?.filter(Boolean).length ?? 0) > 0 &&
-                              ` · ${1 + (item.detailPhotos?.filter(Boolean).length ?? 0)} fotos`}
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-700">
+                            <span className="font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                              {formatMeters(item.widthMeters)} ×{' '}
+                              {formatMeters(item.heightMeters)}
+                            </span>
+                            <span className="text-slate-300" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="whitespace-nowrap tabular-nums">
+                              {item.sheetCount ?? 1}{' '}
+                              {(item.sheetCount ?? 1) === 1 ? 'folha' : 'folhas'}
+                              {item.billedAreaM2 !== undefined
+                                ? ` (${formatAreaM2(item.billedAreaM2)})`
+                                : ''}
+                            </span>
+                            {item.floorLevel !== null && item.floorLevel !== undefined && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="whitespace-nowrap">
+                                  {formatFloorLevelLabel(item.floorLevel)}
+                                </span>
+                              </>
+                            )}
                           </div>
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+                            <span>{item.colorName}</span>
+                            <span className="text-slate-300" aria-hidden="true">
+                              ·
+                            </span>
+                            <span>
+                              {item.glassTypeName}
+                              {item.glassBrandName ? ` (${item.glassBrandName})` : ''}
+                            </span>
+                            {item.brandName && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="font-medium text-slate-800">
+                                  {item.brandName}
+                                </span>
+                              </>
+                            )}
+                            {(item.detailPhotos?.filter(Boolean).length ?? 0) > 0 && (
+                              <>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="whitespace-nowrap">
+                                  {1 + (item.detailPhotos?.filter(Boolean).length ?? 0)} fotos
+                                </span>
+                              </>
+                            )}
+                          </div>
+
                           {item.glassCurtainConfig && (
-                            <div className="text-[11px] text-[#0077A8] font-medium mt-0.5 space-y-0.5">
+                            <div className="text-[11px] text-[#0077A8] font-medium pt-0.5 space-y-0.5">
                               <div>
                                 {resolveGlassCurtainSummary(item.glassCurtainConfig)
                                   .sides.map((s) => {
@@ -2978,6 +3077,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                               </div>
                             </div>
                           )}
+
                           {item.category === 'Cortina de Vidro' && (() => {
                             const itemRec = evaluateCurtainGlassRecommendation({
                               category: item.category,
@@ -2991,7 +3091,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                             });
                             if (itemRec.status !== 'warning') return null;
                             return (
-                              <div className="mt-1.5">
+                              <div className="pt-0.5">
                                 <CurtainGlassAlertBadge
                                   audience="internal"
                                   recommendation={itemRec}
@@ -3000,61 +3100,79 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                               </div>
                             );
                           })()}
-                          <div className="text-xs font-mono text-slate-700 mt-1">
+
+                          <div className="text-xs font-mono text-slate-700 tabular-nums pt-0.5">
+                            <span className="font-sans font-semibold text-slate-500 mr-1.5">
+                              Corte:
+                            </span>
                             {item.cutPlan.summaryText}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          <div className="text-right mr-1">
+                        <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-3 pt-2.5 sm:pt-0 border-t border-slate-100 sm:border-t-0 shrink-0">
+                          <div className="text-left sm:text-right min-w-0">
                             <div className="font-mono text-sm font-bold text-slate-900 tabular-nums">
                               {formatCurrencyBRL(item.totalItemCost)}
                             </div>
-                            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
-                              Vidro {formatCurrencyBRL(item.glassCost)} · Kit{' '}
-                              {formatCurrencyBRL(
-                                item.kitCost ??
-                                  Math.max(0, item.totalItemCost - item.glassCost)
+                            <div className="text-[11px] font-mono text-slate-500 tabular-nums flex flex-wrap sm:justify-end gap-x-1.5">
+                              <span className="whitespace-nowrap">
+                                Vidro {formatCurrencyBRL(item.glassCost)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="whitespace-nowrap">
+                                Kit{' '}
+                                {formatCurrencyBRL(
+                                  item.kitCost ??
+                                    Math.max(0, item.totalItemCost - item.glassCost)
+                                )}
+                              </span>
+                              {(item.laborCost ?? 0) > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="whitespace-nowrap">
+                                    M.O. {formatCurrencyBRL(item.laborCost ?? 0)}
+                                  </span>
+                                </>
                               )}
-                              {(item.laborCost ?? 0) > 0 &&
-                                ` · M.O. ${formatCurrencyBRL(item.laborCost ?? 0)}`}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            data-edit-item-btn={idx}
-                            onClick={() => handleStartEditItem(item)}
-                            aria-label={`Editar item ${item.productName}`}
-                            title="Editar medidas ou valor deste item"
-                            className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-[#00A8E8] hover:border-[#00A8E8] cursor-pointer"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            data-remove-item-btn={idx}
-                            onClick={() =>
-                              requestDelete({
-                                key: `item-${item.id}`,
-                                itemName: item.productName,
-                                payload: { kind: 'item', id: item.id },
-                              })
-                            }
-                            aria-label={`Remover item ${item.productName}`}
-                            title="Remover item"
-                            className={`p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
-                              pulsingDeleteKey === `item-${item.id}`
-                                ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
-                                : 'border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200'
-                            }`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              data-edit-item-btn={idx}
+                              onClick={() => handleStartEditItem(item)}
+                              aria-label={`Editar item ${item.productName}`}
+                              title="Editar medidas ou valor deste item"
+                              className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-[#00A8E8] hover:border-[#00A8E8] cursor-pointer transition-colors"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              data-remove-item-btn={idx}
+                              onClick={() =>
+                                requestDelete({
+                                  key: `item-${item.id}`,
+                                  itemName: item.productName,
+                                  payload: { kind: 'item', id: item.id },
+                                })
+                              }
+                              aria-label={`Remover item ${item.productName}`}
+                              title="Remover item"
+                              className={`p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border cursor-pointer transition-colors ${
+                                pulsingDeleteKey === `item-${item.id}`
+                                  ? 'bg-rose-600 border-rose-600 text-white animate-forza-danger'
+                                  : 'border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200'
+                              }`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </div>
 
                       {item.reusedLeftoverId ? (
-                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-cyan-50 border border-cyan-200 text-xs text-cyan-900">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cyan-50 border border-cyan-200 text-xs text-cyan-900">
                           <span>
                             Reaproveitando sobra de{' '}
                             <strong className="font-mono">
@@ -3065,7 +3183,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleReuseOnExistingItem(item.id, null)}
-                            className="text-xs font-semibold text-cyan-800 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            className="text-xs font-semibold text-cyan-800 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap self-start sm:self-auto"
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>Desfazer</span>
@@ -3073,7 +3191,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                         </div>
                       ) : (
                         compatible.length > 0 && (
-                          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
                             <span>
                               Sobra compatível em estoque:{' '}
                               <strong className="font-mono">
@@ -3085,7 +3203,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                               onClick={() =>
                                 handleToggleReuseOnExistingItem(item.id, compatible[0])
                               }
-                              className="px-2.5 py-1 rounded-md bg-[#00A8E8] text-white text-xs font-semibold hover:bg-[#0093CC] cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-md bg-[#00A8E8] text-white text-xs font-semibold hover:bg-[#0093CC] cursor-pointer whitespace-nowrap self-start sm:self-auto"
                             >
                               Reutilizar Sobra
                             </button>

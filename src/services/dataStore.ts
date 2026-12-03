@@ -15,6 +15,7 @@ import type {
   GlassType,
   LeftoverStockItem,
   PartnerBrand,
+  ProjectExecutionStage,
   Quote,
   QuotePaymentTerms,
   QuoteStatus,
@@ -391,6 +392,10 @@ export async function loadAllForzaData(): Promise<{
           (typeof pricingExtra.projectApprovalCode === 'string'
             ? pricingExtra.projectApprovalCode
             : null),
+        executionStage:
+          (typeof pricingExtra.projectExecutionStage === 'string'
+            ? (pricingExtra.projectExecutionStage as ProjectExecutionStage)
+            : undefined),
         createdAt: r.created_at ?? new Date().toISOString(),
         updatedAt: r.updated_at ?? new Date().toISOString(),
       };
@@ -782,6 +787,9 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
         ? { projectPaymentTerms: quote.paymentTerms }
         : {}),
       ...(quote.approvalCode ? { projectApprovalCode: quote.approvalCode } : {}),
+      ...(quote.executionStage
+        ? { projectExecutionStage: quote.executionStage }
+        : {}),
     };
     const payload = {
       id: quote.id,
@@ -931,6 +939,10 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
           (typeof pricingExtra.projectApprovalCode === 'string'
             ? pricingExtra.projectApprovalCode
             : null),
+        executionStage:
+          (typeof pricingExtra.projectExecutionStage === 'string'
+            ? (pricingExtra.projectExecutionStage as ProjectExecutionStage)
+            : undefined),
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
