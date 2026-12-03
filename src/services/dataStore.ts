@@ -40,10 +40,77 @@ export interface ForzaDatabaseState {
 }
 
 const LOCAL_DB_KEY = 'forza_glass_db_v1';
+const PENDING_SYNC_KEY = 'forza_glass_pending_sync_v1';
 const ESSENTIAL_COLORS_SEEDED_KEY = 'forza_essential_colors_seeded_v1';
 let clientsTableAvailable = true;
 let quotesWarrantiesSupported = true;
 let settingsPixColumnsSupported = true;
+
+interface PendingSyncQueue {
+  quoteIds: string[];
+  deletedQuoteIds: string[];
+  leftoverIds: string[];
+  deletedLeftoverIds: string[];
+  clientIds: string[];
+  deletedClientIds: string[];
+  settingsDirty: boolean;
+}
+
+const EMPTY_PENDING_SYNC: PendingSyncQueue = {
+  quoteIds: [],
+  deletedQuoteIds: [],
+  leftoverIds: [],
+  deletedLeftoverIds: [],
+  clientIds: [],
+  deletedClientIds: [],
+  settingsDirty: false,
+};
+
+function readPendingSync(): PendingSyncQueue {
+  try {
+    const raw =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(PENDING_SYNC_KEY)
+        : null;
+    if (!raw) return { ...EMPTY_PENDING_SYNC };
+    const parsed = JSON.parse(raw) as Partial<PendingSyncQueue>;
+    return {
+      quoteIds: Array.isArray(parsed.quoteIds) ? parsed.quoteIds : [],
+      deletedQuoteIds: Array.isArray(parsed.deletedQuoteIds)
+        ? parsed.deletedQuoteIds
+        : [],
+      leftoverIds: Array.isArray(parsed.leftoverIds) ? parsed.leftoverIds : [],
+      deletedLeftoverIds: Array.isArray(parsed.deletedLeftoverIds)
+        ? parsed.deletedLeftoverIds
+        : [],
+      clientIds: Array.isArray(parsed.clientIds) ? parsed.clientIds : [],
+      deletedClientIds: Array.isArray(parsed.deletedClientIds)
+        ? parsed.deletedClientIds
+        : [],
+      settingsDirty: Boolean(parsed.settingsDirty),
+    };
+  } catch {
+    return { ...EMPTY_PENDING_SYNC };
+  }
+}
+
+function writePendingSync(queue: PendingSyncQueue): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(queue));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function recordPendingSync(mutator: (q: PendingSyncQueue) => PendingSyncQueue): void {
+  writePendingSync(mutator(readPendingSync()));
+}
+
+function isOfflineNow(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
 
 function hasSeededEssentialColors(): boolean {
   try {
@@ -156,9 +223,11 @@ export async function loadAllForzaData(): Promise<{
 }> {
   const local = readLocalState();
   const client = getSupabaseClient();
-  if (!client) {
+  if (!client || isOfflineNow()) {
     return { data: local, source: 'local' };
   }
+
+  await flushPendingOfflineSync();
 
   try {
     const [
@@ -453,6 +522,10 @@ export async function saveSettingsToStore(settings: ForzaSettings): Promise<void
 
   const client = getSupabaseClient();
   if (!client) return;
+  if (isOfflineNow()) {
+    recordPendingSync((q) => ({ ...q, settingsDirty: true }));
+    return;
+  }
 
   try {
     const ratesWithPixExtras = {
@@ -694,7 +767,10 @@ export async function upsertLeftoverToStore(leftover: LeftoverStockItem): Promis
       created_at: leftover.createdAt,
     });
   } catch {
-    // ignore
+    recordPendingSync((q) => ({
+      ...q,
+      leftoverIds: Array.from(new Set([...q.leftoverIds, leftover.id])),
+    }));
   }
 }
 
@@ -705,10 +781,21 @@ export async function deleteLeftoverFromStore(id: string): Promise<void> {
 
   const client = getSupabaseClient();
   if (!client) return;
+  if (isOfflineNow()) {
+    recordPendingSync((q) => ({
+      ...q,
+      leftoverIds: q.leftoverIds.filter((x) => x !== id),
+      deletedLeftoverIds: Array.from(new Set([...q.deletedLeftoverIds, id])),
+    }));
+    return;
+  }
   try {
     await client.from('leftover_stock').delete().eq('id', id);
   } catch {
-    // ignore
+    recordPendingSync((q) => ({
+      ...q,
+      deletedLeftoverIds: Array.from(new Set([...q.deletedLeftoverIds, id])),
+    }));
   }
 }
 
@@ -721,6 +808,14 @@ export async function upsertClientToStore(clientRecord: ClientRecord): Promise<v
 
   const client = getSupabaseClient();
   if (!client || !clientsTableAvailable) return;
+  if (isOfflineNow()) {
+    recordPendingSync((q) => ({
+      ...q,
+      deletedClientIds: q.deletedClientIds.filter((x) => x !== clientRecord.id),
+      clientIds: Array.from(new Set([...q.clientIds, clientRecord.id])),
+    }));
+    return;
+  }
   try {
     const { error } = await client.from('clients').upsert({
       id: clientRecord.id,
@@ -737,7 +832,10 @@ export async function upsertClientToStore(clientRecord: ClientRecord): Promise<v
       clientsTableAvailable = false;
     }
   } catch {
-    // ignore if table not yet created in Supabase; local cache persists seamlessly
+    recordPendingSync((q) => ({
+      ...q,
+      clientIds: Array.from(new Set([...q.clientIds, clientRecord.id])),
+    }));
   }
 }
 
@@ -748,13 +846,24 @@ export async function deleteClientFromStore(id: string): Promise<void> {
 
   const client = getSupabaseClient();
   if (!client || !clientsTableAvailable) return;
+  if (isOfflineNow()) {
+    recordPendingSync((q) => ({
+      ...q,
+      clientIds: q.clientIds.filter((x) => x !== id),
+      deletedClientIds: Array.from(new Set([...q.deletedClientIds, id])),
+    }));
+    return;
+  }
   try {
     const { error } = await client.from('clients').delete().eq('id', id);
     if (error && (error.code === 'PGRST205' || error.message.toLowerCase().includes('clients'))) {
       clientsTableAvailable = false;
     }
   } catch {
-    // ignore
+    recordPendingSync((q) => ({
+      ...q,
+      deletedClientIds: Array.from(new Set([...q.deletedClientIds, id])),
+    }));
   }
 }
 
@@ -773,6 +882,14 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
 
   const client = getSupabaseClient();
   if (!client) return;
+  if (isOfflineNow()) {
+    recordPendingSync((q) => ({
+      ...q,
+      deletedQuoteIds: q.deletedQuoteIds.filter((x) => x !== quote.id),
+      quoteIds: Array.from(new Set([...q.quoteIds, quote.id])),
+    }));
+    return;
+  }
   try {
     const pricingWithExtras = {
       ...quote.pricing,
@@ -840,7 +957,10 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
       }
     }
   } catch {
-    // ignore
+    recordPendingSync((q) => ({
+      ...q,
+      quoteIds: Array.from(new Set([...q.quoteIds, quote.id])),
+    }));
   }
 }
 
@@ -851,10 +971,70 @@ export async function deleteQuoteFromStore(id: string): Promise<void> {
 
   const client = getSupabaseClient();
   if (!client) return;
+  if (isOfflineNow()) {
+    recordPendingSync((q) => ({
+      ...q,
+      quoteIds: q.quoteIds.filter((x) => x !== id),
+      deletedQuoteIds: Array.from(new Set([...q.deletedQuoteIds, id])),
+    }));
+    return;
+  }
   try {
     await client.from('quotes').delete().eq('id', id);
   } catch {
-    // ignore
+    recordPendingSync((q) => ({
+      ...q,
+      deletedQuoteIds: Array.from(new Set([...q.deletedQuoteIds, id])),
+    }));
+  }
+}
+
+export async function flushPendingOfflineSync(): Promise<boolean> {
+  const pending = readPendingSync();
+  const hasAny =
+    pending.settingsDirty ||
+    pending.quoteIds.length > 0 ||
+    pending.deletedQuoteIds.length > 0 ||
+    pending.leftoverIds.length > 0 ||
+    pending.deletedLeftoverIds.length > 0 ||
+    pending.clientIds.length > 0 ||
+    pending.deletedClientIds.length > 0;
+
+  if (!hasAny || isOfflineNow() || !getSupabaseClient()) {
+    return false;
+  }
+
+  const local = readLocalState();
+  writePendingSync({ ...EMPTY_PENDING_SYNC });
+
+  try {
+    if (pending.settingsDirty) {
+      await saveSettingsToStore(local.settings);
+    }
+    for (const id of pending.quoteIds) {
+      const q = local.quotes.find((item) => item.id === id);
+      if (q) await upsertQuoteToStore(q);
+    }
+    for (const id of pending.deletedQuoteIds) {
+      await deleteQuoteFromStore(id);
+    }
+    for (const id of pending.leftoverIds) {
+      const l = local.leftovers.find((item) => item.id === id);
+      if (l) await upsertLeftoverToStore(l);
+    }
+    for (const id of pending.deletedLeftoverIds) {
+      await deleteLeftoverFromStore(id);
+    }
+    for (const id of pending.clientIds) {
+      const c = local.clients.find((item) => item.id === id);
+      if (c) await upsertClientToStore(c);
+    }
+    for (const id of pending.deletedClientIds) {
+      await deleteClientFromStore(id);
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 

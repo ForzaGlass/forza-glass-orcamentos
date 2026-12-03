@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1220" />
+      <stop offset="100%" stop-color="#111C30" />
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="96" y1="96" x2="416" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="55%" stop-color="#00A8E8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <radialGradient id="glowGrad" cx="50%" cy="45%" r="48%">
+      <stop offset="0%" stop-color="#00A8E8" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#00A8E8" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <circle cx="256" cy="256" r="210" fill="url(#glowGrad)" />
+
+  <!-- Outer architectural glass ring -->
+  <circle cx="256" cy="256" r="158" stroke="url(#ringGrad)" stroke-width="14" />
+  <circle cx="256" cy="256" r="134" stroke="#38BDF8" stroke-opacity="0.24" stroke-width="2" />
+
+  <!-- Monogram FG -->
+  <!-- F (crisp architectural white) -->
+  <path
+    d="M168 326V186H246M168 256H228"
+    stroke="#FFFFFF"
+    stroke-width="22"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- G (signature Forza cyan) -->
+  <path
+    d="M342 214C334 194 316 186 293 186C259 186 240 207 240 256C240 305 259 326 293 326C325 326 346 308 346 274V258H298"
+    stroke="#22B8EE"
+    stroke-width="20"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

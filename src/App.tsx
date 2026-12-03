@@ -31,6 +31,7 @@ import {
   deleteProductFromStore,
   deleteQuoteFromStore,
   fetchPublicQuoteByToken,
+  flushPendingOfflineSync,
   loadAllForzaData,
   saveSettingsToStore,
   upsertBrandToStore,
@@ -55,12 +56,26 @@ import { CatalogLeftovers } from './components/CatalogLeftovers';
 import { ClientsManager } from './components/ClientsManager';
 import { SettingsAdmin } from './components/SettingsAdmin';
 import { PublicProposal } from './components/PublicProposal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
 type NavSection = 'funnel' | 'new_quote' | 'clients' | 'catalog' | 'settings';
 
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [db, setDb] = useState<ForzaDatabaseState | null>(null);
+  const [justSyncedOffline, setJustSyncedOffline] = useState(false);
+
+  useEffect(() => {
+    const handleOnline = async () => {
+      const synced = await flushPendingOfflineSync();
+      if (synced) {
+        setJustSyncedOffline(true);
+        setTimeout(() => setJustSyncedOffline(false), 4500);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
 
   // Public route detection (?proposta=<token>)
   const [publicToken, setPublicToken] = useState<string | null>(() => {
@@ -486,7 +501,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* Mobile Header */}
-      <header className="lg:hidden bg-[#111827] text-white px-4 h-16 flex items-center justify-between border-b border-slate-800 sticky top-0 z-40">
+      <header className="lg:hidden bg-[#111827] text-white px-4 h-16 flex items-center justify-between gap-2 border-b border-slate-800 sticky top-0 z-40">
         <ForzaLogo
           logoUrl={state.settings.logoUrl}
           companyName={state.settings.companyName}
@@ -494,14 +509,17 @@ export default function App() {
           variant="dark"
           compact
         />
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen((v) => !v)}
-          aria-label={mobileMenuOpen ? 'Fechar menu' : 'Abrir menu'}
-          className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
-        >
-          {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton variant="compact" />
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            aria-label={mobileMenuOpen ? 'Fechar menu' : 'Abrir menu'}
+            className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
+        </div>
       </header>
 
       {/* Responsive Sidebar */}
@@ -542,7 +560,8 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="p-5 border-t border-slate-800">
+        <div className="p-5 border-t border-slate-800 space-y-2.5">
+          <PWAInstallButton variant="sidebar" />
           <button
             type="button"
             onClick={handleLock}
@@ -556,6 +575,8 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1380px] w-full mx-auto">
+        <OfflineIndicator justSynced={justSyncedOffline} />
+
         {stockNotice && (
           <div
             role="status"
