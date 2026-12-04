@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, Share, Smartphone, WifiOff, CheckCircle2, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../utils/usePWAInstall';
 import { triggerHapticFeedback } from '../utils/haptics';
@@ -38,6 +39,101 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     ? 'App Offline'
     : 'Acesso Offline no Celular';
 
+  const guideModal =
+    showGuideModal && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pwa-guide-title"
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-xl text-slate-900 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-cyan-50 border border-[#00A8E8]/30 flex items-center justify-center shrink-0">
+                    <Smartphone className="w-4 h-4 text-[#00A8E8]" />
+                  </div>
+                  <div>
+                    <h3
+                      id="pwa-guide-title"
+                      className="font-display text-base font-bold text-slate-900"
+                    >
+                      Instalar Forza Glass (Modo Offline)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Tenha um ícone na tela inicial e abra mesmo sem internet.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGuideModal(false)}
+                  aria-label="Fechar instruções"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {isIOS ? (
+                <ol className="space-y-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-4">
+                  <li className="flex items-start gap-2">
+                    <span className="font-mono font-bold text-[#0077A8]">1.</span>
+                    <span>
+                      Abra o sistema no navegador <strong>Safari</strong> do seu iPhone ou iPad.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="font-mono font-bold text-[#0077A8]">2.</span>
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      Toque no botão <strong>Compartilhar</strong>{' '}
+                      <Share className="w-3.5 h-3.5 inline text-[#00A8E8]" /> na barra inferior.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="font-mono font-bold text-[#0077A8]">3.</span>
+                    <span>
+                      Role para baixo e toque em <strong>Adicionar à Tela de Início</strong>.
+                    </span>
+                  </li>
+                </ol>
+              ) : (
+                <ol className="space-y-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-4">
+                  <li className="flex items-start gap-2">
+                    <span className="font-mono font-bold text-[#0077A8]">1.</span>
+                    <span>
+                      No celular (Chrome/Edge), abra o menu <strong>⋮</strong> no canto superior direito e toque em <strong>Instalar aplicativo</strong> (ou <strong>Adicionar à tela inicial</strong>).
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="font-mono font-bold text-[#0077A8]">2.</span>
+                    <span>
+                      No computador (Chrome/Edge), clique no ícone de instalação na barra de endereço.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="font-mono font-bold text-[#0077A8]">3.</span>
+                    <span>
+                      Orçamentos, clientes, catálogo e sobras ficam salvos no aparelho quando faltar sinal e sincronizam automaticamente ao voltar a internet.
+                    </span>
+                  </li>
+                </ol>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowGuideModal(false)}
+                className="w-full py-2.5 min-h-[42px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer transition-colors"
+              >
+                Entendi
+              </button>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <>
       <button
@@ -59,96 +155,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <span>{label}</span>
       </button>
 
-      {showGuideModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="pwa-guide-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
-        >
-          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-xl text-slate-900 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-cyan-50 border border-[#00A8E8]/30 flex items-center justify-center shrink-0">
-                  <Smartphone className="w-4 h-4 text-[#00A8E8]" />
-                </div>
-                <div>
-                  <h3
-                    id="pwa-guide-title"
-                    className="font-display text-base font-bold text-slate-900"
-                  >
-                    Instalar Forza Glass (Modo Offline)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Tenha um ícone na tela inicial e abra mesmo sem internet.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowGuideModal(false)}
-                aria-label="Fechar instruções"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {isIOS ? (
-              <ol className="space-y-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-4">
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0077A8]">1.</span>
-                  <span>
-                    Abra o sistema no navegador <strong>Safari</strong> do seu iPhone ou iPad.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0077A8]">2.</span>
-                  <span className="inline-flex flex-wrap items-center gap-1">
-                    Toque no botão <strong>Compartilhar</strong>{' '}
-                    <Share className="w-3.5 h-3.5 inline text-[#00A8E8]" /> na barra inferior.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0077A8]">3.</span>
-                  <span>
-                    Role para baixo e toque em <strong>Adicionar à Tela de Início</strong>.
-                  </span>
-                </li>
-              </ol>
-            ) : (
-              <ol className="space-y-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-4">
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0077A8]">1.</span>
-                  <span>
-                    No celular (Chrome/Edge), abra o menu <strong>⋮</strong> no canto superior direito e toque em <strong>Instalar aplicativo</strong> (ou <strong>Adicionar à tela inicial</strong>).
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0077A8]">2.</span>
-                  <span>
-                    No computador (Chrome/Edge), clique no ícone de instalação na barra de endereço.
-                  </span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-mono font-bold text-[#0077A8]">3.</span>
-                  <span>
-                    Orçamentos, clientes, catálogo e sobras ficam salvos no aparelho quando faltar sinal e sincronizam automaticamente ao voltar a internet.
-                  </span>
-                </li>
-              </ol>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowGuideModal(false)}
-              className="w-full py-2.5 min-h-[42px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer transition-colors"
-            >
-              Entendi
-            </button>
-          </div>
-        </div>
-      )}
+      {guideModal}
     </>
   );
 };
