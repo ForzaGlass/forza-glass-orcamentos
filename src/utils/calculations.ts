@@ -783,12 +783,14 @@ export function calculateItemFinancials(item: {
   extraMaterialCost: number;
   manualTotalCost?: number | null;
   laborCost?: number;
+  outsourcedLaborCost?: number;
   cutPlan: BarCutPlan;
   glassCurtainConfig?: GlassCurtainConfig | null;
 }): {
   glassCost: number;
   kitCost: number;
   laborCost: number;
+  outsourcedLaborCost: number;
   totalItemCost: number;
   isManualOverride: boolean;
   isManualKitOverride: boolean;
@@ -814,6 +816,7 @@ export function calculateItemFinancials(item: {
   const extraCost = roundCurrency(Math.max(0, item.extraMaterialCost) * qty);
   const baseKitCost = roundCurrency(barsCost + extraCost);
   const laborCost = roundCurrency(Math.max(0, item.laborCost ?? 0));
+  const outsourcedLaborCost = roundCurrency(Math.max(0, item.outsourcedLaborCost ?? 0));
 
   if (
     item.manualTotalCost !== null &&
@@ -827,6 +830,7 @@ export function calculateItemFinancials(item: {
         glassCost: glassMetrics.glassCost,
         kitCost: roundCurrency(manualTotal - glassMetrics.glassCost),
         laborCost,
+        outsourcedLaborCost,
         totalItemCost: manualTotal,
         isManualOverride: true,
         isManualKitOverride: hasManualKit,
@@ -837,6 +841,7 @@ export function calculateItemFinancials(item: {
       glassCost: manualTotal,
       kitCost: 0,
       laborCost,
+      outsourcedLaborCost,
       totalItemCost: manualTotal,
       isManualOverride: true,
       isManualKitOverride: hasManualKit,
@@ -848,6 +853,7 @@ export function calculateItemFinancials(item: {
     glassCost: glassMetrics.glassCost,
     kitCost: baseKitCost,
     laborCost,
+    outsourcedLaborCost,
     totalItemCost: roundCurrency(glassMetrics.glassCost + baseKitCost),
     isManualOverride: false,
     isManualKitOverride: hasManualKit,
@@ -978,6 +984,9 @@ export function calculateQuoteFinancials(params: {
   const itemsLaborCost = roundCurrency(
     params.items.reduce((sum, item) => sum + Math.max(0, item.laborCost ?? 0), 0)
   );
+  const itemsOutsourcedLaborCost = roundCurrency(
+    params.items.reduce((sum, item) => sum + Math.max(0, item.outsourcedLaborCost ?? 0), 0)
+  );
   const totalBilledAreaM2 = roundAreaM2(
     params.items.reduce((sum, item) => {
       if (item.billedAreaM2 !== undefined) return sum + item.billedAreaM2;
@@ -997,7 +1006,10 @@ export function calculateQuoteFinancials(params: {
   const generalLaborCost = roundCurrency(
     Math.max(0, params.laborInstallationCost ?? 0)
   );
-  const laborInstallationCost = roundCurrency(itemsLaborCost + generalLaborCost);
+  const ownLaborTotalCost = roundCurrency(itemsLaborCost + generalLaborCost);
+  const laborInstallationCost = roundCurrency(
+    ownLaborTotalCost + itemsOutsourcedLaborCost
+  );
   const insumosPercent = Math.max(0, params.insumosPercent ?? 0);
   const insumosCost = roundCurrency(materialsCost * (insumosPercent / 100));
   const fuelCost = roundCurrency(Math.max(0, params.fuelCost ?? 0));
@@ -1055,7 +1067,9 @@ export function calculateQuoteFinancials(params: {
       kitTotalCost,
       totalBilledAreaM2,
       itemsLaborCost,
+      itemsOutsourcedLaborCost,
       generalLaborCost,
+      ownLaborTotalCost,
       laborInstallationCost,
       materialsCost,
       insumosPercent,
@@ -1748,6 +1762,115 @@ export function resolveApprovalTimelineSteps(
       state: order > 4 ? 'done' : order === 4 ? 'active' : 'pending',
     },
   ];
+}
+
+export interface CommercialItemPrice {
+  unitPrice: number;
+  totalPrice: number;
+}
+
+/**
+ * Proportionally allocates the final commercial proposal price (Pix) across quote items
+ * so item subtotals sum to the exact cent without exposing internal costs or margins.
+ */
+export function computeCommercialItemPrices(
+  quote: Pick<Quote, 'items' | 'pricing'>
+): Record<string, CommercialItemPrice> {
+  const result: Record<string, CommercialItemPrice> = {};
+  const items = quote.items ?? [];
+  if (items.length === 0) return result;
+
+  const targetTotal = roundCurrency(Math.max(0, quote.pricing?.cashPricePix ?? 0));
+  const weights = items.map((item) => {
+    const base =
+      Math.max(0, item.totalItemCost || 0) +
+      Math.max(0, item.laborCost ?? 0) +
+      Math.max(0, item.outsourcedLaborCost ?? 0);
+    return base;
+  });
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+
+  let allocated = 0;
+  items.forEach((item, idx) => {
+    const qty = Math.max(1, Math.round(item.quantity || 1));
+    let totalPrice: number;
+    if (idx === items.length - 1) {
+      totalPrice = roundCurrency(Math.max(0, targetTotal - allocated));
+    } else {
+      const ratio =
+        totalWeight > 0 ? weights[idx] / totalWeight : 1 / items.length;
+      totalPrice = roundCurrency(targetTotal * ratio);
+      allocated = roundCurrency(allocated + totalPrice);
+    }
+    result[item.id] = {
+      unitPrice: roundCurrency(totalPrice / qty),
+      totalPrice,
+    };
+  });
+
+  return result;
+}
+
+export interface ProposalItemGroup {
+  groupKey: string;
+  leadItem: QuoteItem;
+  items: QuoteItem[];
+  totalUnits: number;
+}
+
+function normalizeProductGroupingPart(raw: string | null | undefined): string {
+  return (raw ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Groups identical products in the client proposal so repeated photos, brand seals,
+ * and technical bullet lists are shown only once while each unit's dimensions and
+ * room label appear cleanly inside the grouped card.
+ */
+export function groupProposalItems(
+  items: QuoteItem[],
+  groupIdentical = true
+): ProposalItemGroup[] {
+  if (!items || items.length === 0) return [];
+  if (!groupIdentical) {
+    return items.map((item) => ({
+      groupKey: `single:${item.id}`,
+      leadItem: item,
+      items: [item],
+      totalUnits: Math.max(1, item.quantity || 1),
+    }));
+  }
+
+  const groups: ProposalItemGroup[] = [];
+  const map = new Map<string, ProposalItemGroup>();
+
+  for (const item of items) {
+    const key =
+      !item.isCustom && item.productId
+        ? `catalog:${item.productId}`
+        : `custom:${normalizeProductGroupingPart(item.productName)}|${normalizeProductGroupingPart(item.brandName)}|${item.category}`;
+
+    const existing = map.get(key);
+    if (existing) {
+      existing.items.push(item);
+      existing.totalUnits += Math.max(1, item.quantity || 1);
+    } else {
+      const nextGroup: ProposalItemGroup = {
+        groupKey: key,
+        leadItem: item,
+        items: [item],
+        totalUnits: Math.max(1, item.quantity || 1),
+      };
+      map.set(key, nextGroup);
+      groups.push(nextGroup);
+    }
+  }
+
+  return groups;
 }
 
 

@@ -10,6 +10,7 @@ import {
   calculateQuoteFinancials,
   calculateReverseDiscount,
   calculateTemperedGlassMetrics,
+  computeCommercialItemPrices,
   computeGlassCurtainOpenCounts,
   evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
@@ -20,6 +21,7 @@ import {
   formatWarrantyDuration,
   generateApprovalProtocolCode,
   getNextExecutionStage,
+  groupProposalItems,
   isPremiumPartnerBrand,
   isValidCep,
   mergeEssentialFinishColors,
@@ -30,6 +32,7 @@ import {
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
+  roundCurrency,
   roundUpTo5Cm,
   upsertClientRecordFromQuote,
   validateCpfOrCnpj,
@@ -40,14 +43,23 @@ import {
   extractProjectUrlFromSupabaseJwt,
 } from '../services/supabaseClient';
 import { filterCatalogProducts, filterGlassTypes } from './search';
-import { buildApprovalConfirmationMessage } from './whatsapp';
+import {
+  buildApprovalConfirmationMessage,
+  buildClientRegistrationNotifyMessage,
+  buildClientRegistrationTeamNotifyUrl,
+  buildClientRegistrationUrl,
+  buildClientWhatsAppBusinessUrl,
+  formatWhatsAppDisplayBR,
+} from './whatsapp';
 import type {
   CatalogProduct,
   FinishColor,
+  ForzaSettings,
   GlassType,
   InfinitePayRates,
   LeftoverStockItem,
   PartnerBrand,
+  Quote,
   QuoteItem,
 } from '../types/forza';
 
@@ -1249,5 +1261,251 @@ test('buildApprovalConfirmationMessage includes protocol code, client document a
   assert.match(msg, /Sinal \(A pagar\)/);
   assert.match(msg, /15 dias úteis/);
 });
+
+test('outsourcedLaborCost is tracked separately from ownLaborTotalCost while included in totalInternalCost', () => {
+  const cutPlan = calculateBarCutPlan({
+    widthMeters: 2.0,
+    allow3m: true,
+    cost3m: 200,
+    allow6m: true,
+    cost6m: 380,
+  });
+
+  const itemFin = calculateItemFinancials({
+    widthMeters: 2.0,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    quantity: 1,
+    glassPricePerM2: 200,
+    extraMaterialCost: 0,
+    laborCost: 300,
+    outsourcedLaborCost: 450,
+    cutPlan,
+  });
+
+  assert.equal(itemFin.laborCost, 300);
+  assert.equal(itemFin.outsourcedLaborCost, 450);
+
+  const item: QuoteItem = {
+    id: 'item-out-1',
+    isCustom: false,
+    productId: 'prod-1',
+    productName: 'Cortina de Vidro',
+    category: 'Cortina de Vidro',
+    brandId: null,
+    brandName: 'Olgacolor',
+    brandLogoUrl: '',
+    brandCertificationSeal: '',
+    photoUrl: '',
+    technicalDifferentials: '',
+    colorName: 'Preto Fosco',
+    glassTypeId: 'g1',
+    glassTypeName: 'Temperado 8mm',
+    glassPricePerM2: 200,
+    widthMeters: 2.0,
+    heightMeters: 2.0,
+    sheetCount: 2,
+    quantity: 1,
+    allow3m: true,
+    cost3m: 200,
+    allow6m: true,
+    cost6m: 380,
+    extraMaterialCost: 0,
+    laborCost: 300,
+    outsourcedLaborCost: 450,
+    reusedLeftoverId: null,
+    cutPlan,
+    glassCost: itemFin.glassCost,
+    kitCost: itemFin.kitCost,
+    totalItemCost: itemFin.totalItemCost,
+  };
+
+  const fin = calculateQuoteFinancials({
+    items: [item],
+    laborInstallationCost: 100, // own general labor
+    profitMode: 'fixed',
+    profitMarginPercent: 0,
+    profitFixedValue: 600,
+    infinitePayRates: defaultRates,
+  });
+
+  // glass=800, kit=200, own=300+100=400, outsourced=450 -> totalLabor=850, totalInternalCost=1850
+  assert.equal(fin.internalCosts.itemsLaborCost, 300);
+  assert.equal(fin.internalCosts.itemsOutsourcedLaborCost, 450);
+  assert.equal(fin.internalCosts.ownLaborTotalCost, 400);
+  assert.equal(fin.internalCosts.laborInstallationCost, 850);
+  assert.equal(fin.internalCosts.totalInternalCost, 1850);
+  assert.equal(fin.pricing.cashPricePix, 2450);
+});
+
+test('computeCommercialItemPrices sums exactly to cashPricePix and groupProposalItems deduplicates repeated catalog products', () => {
+  const dummyCut = calculateBarCutPlan({
+    widthMeters: 1.5,
+    allow3m: true,
+    cost3m: 150,
+    allow6m: false,
+    cost6m: 0,
+  });
+  const baseItem = (id: string, productId: string, productName: string, cost: number, env: string): QuoteItem => ({
+    id,
+    isCustom: false,
+    productId,
+    productName,
+    environmentLabel: env,
+    category: 'Box',
+    brandId: 'b1',
+    brandName: 'Ideia Glass',
+    brandLogoUrl: '',
+    brandCertificationSeal: '',
+    photoUrl: '',
+    technicalDifferentials: 'Roldana aparente',
+    colorName: 'Preto Fosco',
+    glassTypeId: 'g1',
+    glassTypeName: 'Incolor 8mm',
+    glassPricePerM2: 200,
+    widthMeters: 1.5,
+    heightMeters: 1.9,
+    sheetCount: 2,
+    quantity: id === 'i2' ? 2 : 1,
+    allow3m: true,
+    cost3m: 150,
+    allow6m: false,
+    cost6m: 0,
+    extraMaterialCost: 0,
+    reusedLeftoverId: null,
+    cutPlan: dummyCut,
+    glassCost: cost * 0.7,
+    kitCost: cost * 0.3,
+    totalItemCost: cost,
+  });
+
+  const items = [
+    baseItem('i1', 'prod-box', 'Box Elegance', 1000, 'Suíte Master'),
+    baseItem('i2', 'prod-box', 'Box Elegance', 2000, 'Banheiro Social'),
+    baseItem('i3', 'prod-porta', 'Porta Pivotante', 1500, 'Área Gourmet'),
+  ];
+
+  const prices = computeCommercialItemPrices({
+    items,
+    pricing: {
+      cashPricePix: 6300.01,
+      netProfitAtCashPrice: 1800.01,
+      debitPrice: 6400,
+      installments: [],
+    },
+  });
+
+  const sumTotal = roundCurrency(
+    Object.values(prices).reduce((acc, p) => acc + p.totalPrice, 0)
+  );
+  assert.equal(sumTotal, 6300.01);
+  assert.equal(prices['i2'].unitPrice, roundCurrency(prices['i2'].totalPrice / 2));
+
+  const grouped = groupProposalItems(items, true);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].leadItem.productName, 'Box Elegance');
+  assert.equal(grouped[0].items.length, 2);
+  assert.equal(grouped[0].totalUnits, 3);
+  assert.equal(grouped[1].leadItem.productName, 'Porta Pivotante');
+
+  const ungrouped = groupProposalItems(items, false);
+  assert.equal(ungrouped.length, 3);
+});
+
+test('WhatsApp Business routing targets com.whatsapp.w4b on Android, whatsapp-smb on iOS, and formats company phone 21 99713-9312', () => {
+  assert.equal(formatWhatsAppDisplayBR('021 997139312'), '(21) 99713-9312');
+  assert.equal(formatWhatsAppDisplayBR('5521997139312'), '(21) 99713-9312');
+  assert.equal(buildClientRegistrationUrl(), '?cadastro=1');
+
+  const settings = {
+    companyName: 'Forza Glass',
+    slogan: 'Seu Projeto, Nossa Missão',
+    logoUrl: '',
+    accessPin: '1234',
+    whatsappTeam: '021 997139312',
+    instagramUrl: '',
+    defaultValidityDays: 10,
+    institutionalStory: '',
+    artCost: 103,
+    helperDailyRate: 180,
+    fuelCost: 80,
+    insumosPercent: 5,
+    infinitePayRates: defaultRates,
+  } as ForzaSettings;
+
+  const dummyQuote: Quote = {
+    id: 'q-lead-1',
+    publicToken: 'tok-123',
+    quoteNumber: 'CAD-2026-101',
+    status: 'Visita Agendada',
+    clientName: 'Fernanda Costa',
+    clientPhone: '(21) 98888-7777',
+    clientZipCode: '22775-001',
+    clientAddress: 'Av. das Américas, 500, Apto 602 - Barra da Tijuca, Rio de Janeiro/RJ',
+    clientDocument: '',
+    visitDatetime: '2026-12-10T14:00',
+    executionDeadline: '15 dias úteis',
+    validityDays: 10,
+    validUntil: '2026-12-20',
+    notes: 'Varanda em L',
+    items: [],
+    internalCosts: {
+      materialsCost: 0,
+      laborInstallationCost: 0,
+      insumosPercent: 0,
+      insumosCost: 0,
+      fuelCost: 0,
+      helperDailyCount: 0,
+      helperDailyRate: 180,
+      helperTotalCost: 0,
+      includeArt: false,
+      artCost: 103,
+      totalInternalCost: 0,
+      profitMode: 'percent',
+      profitMarginPercent: 30,
+      profitFixedValue: 0,
+    },
+    pricing: {
+      cashPricePix: 5000,
+      netProfitAtCashPrice: 1200,
+      debitPrice: 5100,
+      installments: [],
+    },
+    stockCommitted: false,
+    approvedAt: null,
+    source: 'client_self_registration',
+    propertyType: 'predio',
+    floorLevel: 6,
+    interestedItems: ['Cortina de Vidro', 'Box para Banheiro'],
+    preferredVisitPeriod: 'Tarde (13h às 17h)',
+    createdAt: '2026-12-04T10:00:00Z',
+    updatedAt: '2026-12-04T10:00:00Z',
+  };
+
+  const android = buildClientWhatsAppBusinessUrl(
+    dummyQuote,
+    settings,
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36'
+  );
+  assert.equal(android.platform, 'android');
+  assert.ok(android.primaryUrl.startsWith('intent://send?phone=5521988887777'));
+  assert.ok(android.primaryUrl.includes('package=com.whatsapp.w4b'));
+
+  const ios = buildClientWhatsAppBusinessUrl(
+    dummyQuote,
+    settings,
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)'
+  );
+  assert.equal(ios.platform, 'ios');
+  assert.ok(ios.primaryUrl.startsWith('whatsapp-smb://send?phone=5521988887777'));
+
+  const notifyMsg = buildClientRegistrationNotifyMessage(dummyQuote, settings);
+  assert.ok(notifyMsg.includes('Prédio / Apartamento (6º andar)'));
+  assert.ok(notifyMsg.includes('Cortina de Vidro, Box para Banheiro'));
+
+  const teamNotifyUrl = buildClientRegistrationTeamNotifyUrl(dummyQuote, settings);
+  assert.ok(teamNotifyUrl.startsWith('https://wa.me/5521997139312?text='));
+});
+
 
 

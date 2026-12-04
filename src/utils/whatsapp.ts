@@ -8,6 +8,21 @@ import {
   resolveGlassCurtainSummary,
 } from './calculations';
 
+export const COMPANY_WHATSAPP_FALLBACK = '021997139312';
+
+export function formatWhatsAppDisplayBR(raw: string): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  const clean = digits.startsWith('55') && digits.length >= 12 ? digits.slice(2) : digits;
+  const noLeadingZero = clean.replace(/^0+/, '');
+  if (noLeadingZero.length === 11) {
+    return `(${noLeadingZero.slice(0, 2)}) ${noLeadingZero.slice(2, 7)}-${noLeadingZero.slice(7)}`;
+  }
+  if (noLeadingZero.length === 10) {
+    return `(${noLeadingZero.slice(0, 2)}) ${noLeadingZero.slice(2, 6)}-${noLeadingZero.slice(6)}`;
+  }
+  return raw || '(21) 99713-9312';
+}
+
 export function buildClientProposalUrl(publicToken: string): string {
   if (typeof window === 'undefined') {
     return `?proposta=${encodeURIComponent(publicToken)}`;
@@ -17,6 +32,29 @@ export function buildClientProposalUrl(publicToken: string): string {
   url.hash = '';
   url.searchParams.set('proposta', publicToken);
   return url.toString();
+}
+
+export function buildClientRegistrationUrl(): string {
+  if (typeof window === 'undefined') {
+    return '?cadastro=1';
+  }
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('cadastro', '1');
+  return url.toString();
+}
+
+export function buildClientRegistrationInviteMessage(settings: ForzaSettings): string {
+  const link = buildClientRegistrationUrl();
+  return [
+    `Olá! Aqui é da *${settings.companyName}* (${settings.slogan}).`,
+    'Para agilizar sua cotação e visita técnica, preencha seus dados e endereço pelo link abaixo (leva menos de 1 minuto):',
+    '',
+    link,
+    '',
+    'Assim que enviar, nossa equipe já recebe tudo certinho por aqui!',
+  ].join('\n');
 }
 
 export function buildClientProposalMessage(quote: Quote, settings: ForzaSettings): string {
@@ -72,6 +110,49 @@ export function buildClientWhatsAppUrl(quote: Quote, settings: ForzaSettings): s
   return phone
     ? `https://wa.me/${phone}?text=${text}`
     : `https://wa.me/?text=${text}`;
+}
+
+export function buildClientWhatsAppBusinessUrl(
+  quote: Quote,
+  settings: ForzaSettings,
+  userAgentOverride?: string
+): {
+  primaryUrl: string;
+  fallbackWaUrl: string;
+  platform: 'android' | 'ios' | 'desktop';
+} {
+  const phone = normalizeWhatsAppBrazil(quote.clientPhone);
+  const text = encodeURIComponent(buildClientProposalMessage(quote, settings));
+  const fallbackWaUrl = phone
+    ? `https://wa.me/${phone}?text=${text}`
+    : `https://wa.me/?text=${text}`;
+
+  const ua =
+    userAgentOverride ??
+    (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+
+  if (/Android/i.test(ua)) {
+    const query = phone ? `phone=${phone}&text=${text}` : `text=${text}`;
+    const intentUrl = `intent://send?${query}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(
+      fallbackWaUrl
+    )};end`;
+    return { primaryUrl: intentUrl, fallbackWaUrl, platform: 'android' };
+  }
+
+  if (/iPhone|iPad|iPod/i.test(ua)) {
+    const query = phone ? `phone=${phone}&text=${text}` : `text=${text}`;
+    return {
+      primaryUrl: `whatsapp-smb://send?${query}`,
+      fallbackWaUrl,
+      platform: 'ios',
+    };
+  }
+
+  return {
+    primaryUrl: fallbackWaUrl,
+    fallbackWaUrl,
+    platform: 'desktop',
+  };
 }
 
 export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings): string {
@@ -279,8 +360,55 @@ export function buildApprovalTeamWhatsAppUrl(
   quote: Quote,
   settings: ForzaSettings
 ): string {
-  const teamPhone = normalizeWhatsAppBrazil(settings.whatsappTeam || '021997139312');
+  const teamPhone = normalizeWhatsAppBrazil(
+    settings.whatsappTeam || COMPANY_WHATSAPP_FALLBACK
+  );
   const text = encodeURIComponent(buildApprovalConfirmationMessage(quote, settings));
+  return `https://wa.me/${teamPhone}?text=${text}`;
+}
+
+export function buildClientRegistrationNotifyMessage(
+  quote: Quote,
+  settings: ForzaSettings
+): string {
+  const lines = [
+    `Olá, equipe *${settings.companyName}*! Acabei de enviar meu pré-cadastro para cotação.`,
+    '',
+    `*Protocolo:* ${quote.quoteNumber}`,
+    `*Nome:* ${quote.clientName}`,
+    `*WhatsApp:* ${quote.clientPhone}`,
+    `*Endereço:* ${quote.clientZipCode ? `CEP ${quote.clientZipCode} — ` : ''}${
+      quote.clientAddress
+    }`,
+    ...(quote.propertyType === 'predio'
+      ? [
+          `*Imóvel:* Prédio / Apartamento${
+            quote.floorLevel !== null && quote.floorLevel !== undefined
+              ? ` (${formatFloorLevelLabel(quote.floorLevel)})`
+              : ''
+          }`,
+        ]
+      : ['*Imóvel:* Casa / Térreo']),
+    ...(quote.interestedItems && quote.interestedItems.length > 0
+      ? [`*O que deseja cotar:* ${quote.interestedItems.join(', ')}`]
+      : []),
+    ...(quote.preferredVisitPeriod
+      ? [`*Melhor turno para visita:* ${quote.preferredVisitPeriod}`]
+      : []),
+  ];
+  return lines.join('\n');
+}
+
+export function buildClientRegistrationTeamNotifyUrl(
+  quote: Quote,
+  settings: ForzaSettings
+): string {
+  const teamPhone = normalizeWhatsAppBrazil(
+    settings.whatsappTeam || COMPANY_WHATSAPP_FALLBACK
+  );
+  const text = encodeURIComponent(
+    buildClientRegistrationNotifyMessage(quote, settings)
+  );
   return `https://wa.me/${teamPhone}?text=${text}`;
 }
 

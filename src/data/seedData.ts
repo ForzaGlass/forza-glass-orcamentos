@@ -49,6 +49,8 @@ export const DEFAULT_SETTINGS: ForzaSettings = {
   whatsappTeam: '021 997139312',
   pixKey: '',
   pixHolder: '',
+  hapticsEnabled: true,
+  whatsappBusinessPreferred: true,
   instagramUrl: 'https://instagram.com/forzaglass',
   defaultValidityDays: 10,
   institutionalStory: DEFAULT_INSTITUTIONAL_STORY,

@@ -15,6 +15,8 @@ import {
   ArrowUpRight,
   Copy,
   Check,
+  UserPlus,
+  Camera,
 } from 'lucide-react';
 import {
   PROJECT_EXECUTION_STAGES,
@@ -27,13 +29,19 @@ import {
 } from '../types/forza';
 import {
   formatCurrencyBRL,
+  formatFloorLevelLabel,
   formatMeters,
   getNextExecutionStage,
   resolveEffectiveExecutionStage,
 } from '../utils/calculations';
-import { buildClientProposalUrl, buildInternalSummaryWhatsAppUrl, buildClientWhatsAppUrl } from '../utils/whatsapp';
+import {
+  buildClientProposalUrl,
+  buildClientRegistrationUrl,
+  buildInternalSummaryWhatsAppUrl,
+} from '../utils/whatsapp';
 import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
+import { WhatsAppDispatchModal } from './WhatsAppDispatchModal';
 
 interface DashboardFunnelProps {
   quotes: Quote[];
@@ -91,6 +99,8 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
   const [statusFilter, setStatusFilter] = useState<'Todos' | QuoteStatus>('Todos');
   const [search, setSearch] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedRegistrationLink, setCopiedRegistrationLink] = useState(false);
+  const [dispatchQuote, setDispatchQuote] = useState<Quote | null>(null);
   const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
     useActionFeedback(950);
   const {
@@ -183,6 +193,19 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
     });
   };
 
+  const handleCopyRegistrationLink = async () => {
+    const url = buildClientRegistrationUrl();
+    triggerHapticFeedback('confirm');
+    triggerVisualFeedback('copy-reg-link');
+    setCopiedRegistrationLink(true);
+    setTimeout(() => setCopiedRegistrationLink(false), 2500);
+    try {
+      await navigator.clipboard?.writeText(url);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
     <div className="space-y-8">
       {/* Header & Primary Action */}
@@ -195,14 +218,40 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
             Visitas técnicas, aprovação de propostas e liberação de estoque ao fechar obra.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onCreateNewQuote}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Novo Orçamento</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-copy-registration-link="true"
+            onClick={handleCopyRegistrationLink}
+            title="Copiar link público para o cliente preencher os dados da cotação"
+            className={`inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              copiedRegistrationLink || activeFeedbackKey === 'copy-reg-link'
+                ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                : 'bg-white border-slate-200 hover:border-[#00A8E8] text-slate-700'
+            }`}
+          >
+            {copiedRegistrationLink || activeFeedbackKey === 'copy-reg-link' ? (
+              <>
+                <Check className="w-4 h-4" />
+                <span>Link de Cadastro Copiado!</span>
+              </>
+            ) : (
+              <>
+                <UserPlus className="w-4 h-4 text-[#00A8E8]" />
+                <span>Link de Cadastro (Cliente)</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onCreateNewQuote}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Novo Orçamento</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip - Single-level hairline borders, tabular numerals */}
@@ -418,6 +467,32 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
                           {meta.icon}
                           <span>{quote.status}</span>
                         </span>
+                        {quote.source === 'client_self_registration' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              data-funnel-self-reg-badge={quote.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-50 border border-cyan-200 text-[#0077A8] font-semibold text-[11px]"
+                            >
+                              <UserPlus className="w-3 h-3" />
+                              <span>Pré-cadastro</span>
+                              {quote.propertyType === 'predio' &&
+                              quote.floorLevel !== null &&
+                              quote.floorLevel !== undefined
+                                ? ` · ${formatFloorLevelLabel(quote.floorLevel)}`
+                                : ''}
+                            </span>
+                          </>
+                        )}
+                        {quote.leadPhotos && quote.leadPhotos.length > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 font-medium">
+                            <Camera className="w-3 h-3 text-[#00A8E8]" />
+                            <span>
+                              {quote.leadPhotos.length}{' '}
+                              {quote.leadPhotos.length === 1 ? 'foto' : 'fotos'}
+                            </span>
+                          </span>
+                        )}
                         {quote.stockCommitted && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -550,18 +625,21 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
                           )}
                         </button>
 
-                        <a
-                          href={buildClientWhatsAppUrl(quote, settings)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Enviar proposta ao cliente via WhatsApp"
+                        <button
+                          type="button"
+                          data-funnel-whatsapp-client={quote.id}
+                          onClick={() => {
+                            triggerHapticFeedback('light');
+                            setDispatchQuote(quote);
+                          }}
+                          title="Enviar proposta ao cliente via WhatsApp Business"
                           aria-label={`Enviar proposta de ${quote.clientName} no WhatsApp`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-medium transition-colors whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                           <span>Cliente</span>
                           <ArrowUpRight className="w-3 h-3" />
-                        </a>
+                        </button>
 
                         <a
                           href={buildInternalSummaryWhatsAppUrl(quote, settings)}
@@ -679,6 +757,13 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
           </div>
         )}
       </section>
+
+      <WhatsAppDispatchModal
+        open={Boolean(dispatchQuote)}
+        quote={dispatchQuote}
+        settings={settings}
+        onClose={() => setDispatchQuote(null)}
+      />
 
       <ConfirmDeleteModal
         open={Boolean(pendingDelete)}

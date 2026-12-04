@@ -30,6 +30,7 @@ import {
   deleteLeftoverFromStore,
   deleteProductFromStore,
   deleteQuoteFromStore,
+  fetchPublicCompanyProfile,
   fetchPublicQuoteByToken,
   flushPendingOfflineSync,
   loadAllForzaData,
@@ -56,7 +57,9 @@ import { CatalogLeftovers } from './components/CatalogLeftovers';
 import { ClientsManager } from './components/ClientsManager';
 import { SettingsAdmin } from './components/SettingsAdmin';
 import { PublicProposal } from './components/PublicProposal';
+import { ClientRegistration } from './components/ClientRegistration';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { setHapticsEnabled, triggerHapticFeedback } from './utils/haptics';
 
 type NavSection = 'funnel' | 'new_quote' | 'clients' | 'catalog' | 'settings';
 
@@ -77,11 +80,17 @@ export default function App() {
     return () => window.removeEventListener('online', handleOnline);
   }, []);
 
-  // Public route detection (?proposta=<token>)
+  // Public route detection (?proposta=<token> or ?cadastro=1)
   const [publicToken, setPublicToken] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('proposta');
   });
+  const [isRegistrationRoute] = useState<boolean>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('cadastro') === '1';
+  });
+  const [registrationSettings, setRegistrationSettings] =
+    useState<ForzaSettings>(DEFAULT_SETTINGS);
   const [publicData, setPublicData] = useState<{
     quote: Quote | null;
     settings: ForzaSettings;
@@ -121,10 +130,19 @@ export default function App() {
       fetchPublicQuoteByToken(publicToken)
         .then((res) => setPublicData(res))
         .finally(() => setLoading(false));
+    } else if (isRegistrationRoute) {
+      setLoading(true);
+      fetchPublicCompanyProfile()
+        .then((profile) => setRegistrationSettings(profile))
+        .finally(() => setLoading(false));
     } else {
       void loadWorkspace();
     }
-  }, [publicToken]);
+  }, [publicToken, isRegistrationRoute]);
+
+  useEffect(() => {
+    setHapticsEnabled(db?.settings?.hapticsEnabled ?? true);
+  }, [db?.settings?.hapticsEnabled]);
 
   const handleUnlock = () => {
     sessionStorage.setItem('forza_admin_unlocked', '1');
@@ -132,9 +150,32 @@ export default function App() {
   };
 
   const handleLock = () => {
+    triggerHapticFeedback('light');
     sessionStorage.removeItem('forza_admin_unlocked');
     setUnlocked(false);
   };
+
+  // Public Client Self-Registration View (?cadastro=1, No PIN required)
+  if (!publicToken && isRegistrationRoute) {
+    if (loading) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="text-sm font-medium text-slate-600">
+            Carregando formulário de cadastro...
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <ClientRegistration
+        settings={registrationSettings}
+        onSubmitRegistration={async (leadQuote) => {
+          await upsertQuoteToStore(leadQuote);
+        }}
+      />
+    );
+  }
 
   // Public Proposal View (No PIN required)
   if (publicToken) {
@@ -489,6 +530,7 @@ export default function App() {
   ];
 
   const handleNavClick = (id: NavSection) => {
+    triggerHapticFeedback('light');
     if (id === 'new_quote' && activeSection !== 'new_quote') {
       setEditingQuote(null);
       setPrefilledClient(null);

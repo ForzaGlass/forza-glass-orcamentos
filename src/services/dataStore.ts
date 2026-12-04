@@ -322,6 +322,21 @@ export async function loadAllForzaData(): Promise<{
               ?.pixHolder === 'string'
               ? String((sRow.infinite_pay_rates as Record<string, unknown>).pixHolder)
               : local.settings.pixHolder ?? ''),
+          hapticsEnabled:
+            typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+              ?.hapticsEnabled === 'boolean'
+              ? Boolean(
+                  (sRow.infinite_pay_rates as Record<string, unknown>).hapticsEnabled
+                )
+              : local.settings.hapticsEnabled ?? true,
+          whatsappBusinessPreferred:
+            typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+              ?.whatsappBusinessPreferred === 'boolean'
+              ? Boolean(
+                  (sRow.infinite_pay_rates as Record<string, unknown>)
+                    .whatsappBusinessPreferred
+                )
+              : local.settings.whatsappBusinessPreferred ?? true,
         }
       : local.settings;
 
@@ -465,6 +480,44 @@ export async function loadAllForzaData(): Promise<{
           (typeof pricingExtra.projectExecutionStage === 'string'
             ? (pricingExtra.projectExecutionStage as ProjectExecutionStage)
             : undefined),
+        showItemPricesToClient:
+          typeof pricingExtra.projectShowItemPricesToClient === 'boolean'
+            ? Boolean(pricingExtra.projectShowItemPricesToClient)
+            : false,
+        groupIdenticalProductsInProposal:
+          typeof pricingExtra.projectGroupIdenticalProducts === 'boolean'
+            ? Boolean(pricingExtra.projectGroupIdenticalProducts)
+            : true,
+        source:
+          pricingExtra.projectSource === 'client_self_registration'
+            ? 'client_self_registration'
+            : 'admin',
+        propertyType:
+          pricingExtra.projectPropertyType === 'predio'
+            ? 'predio'
+            : pricingExtra.projectPropertyType === 'casa'
+            ? 'casa'
+            : undefined,
+        floorLevel:
+          typeof pricingExtra.projectFloorLevel === 'number'
+            ? pricingExtra.projectFloorLevel
+            : pricingExtra.projectFloorLevel === null
+            ? null
+            : undefined,
+        interestedItems: Array.isArray(pricingExtra.projectInterestedItems)
+          ? (pricingExtra.projectInterestedItems as string[]).filter(
+              (s) => typeof s === 'string'
+            )
+          : undefined,
+        preferredVisitPeriod:
+          typeof pricingExtra.projectPreferredVisitPeriod === 'string'
+            ? pricingExtra.projectPreferredVisitPeriod
+            : undefined,
+        leadPhotos: Array.isArray(pricingExtra.projectLeadPhotos)
+          ? (pricingExtra.projectLeadPhotos as string[]).filter(
+              (s) => typeof s === 'string' && s.length > 0
+            )
+          : undefined,
         createdAt: r.created_at ?? new Date().toISOString(),
         updatedAt: r.updated_at ?? new Date().toISOString(),
       };
@@ -532,6 +585,8 @@ export async function saveSettingsToStore(settings: ForzaSettings): Promise<void
       ...settings.infinitePayRates,
       pixKey: settings.pixKey ?? '',
       pixHolder: settings.pixHolder ?? '',
+      hapticsEnabled: settings.hapticsEnabled ?? true,
+      whatsappBusinessPreferred: settings.whatsappBusinessPreferred ?? true,
     };
     const payload: Record<string, unknown> = {
       id: 1,
@@ -907,6 +962,24 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
       ...(quote.executionStage
         ? { projectExecutionStage: quote.executionStage }
         : {}),
+      ...(quote.showItemPricesToClient !== undefined
+        ? { projectShowItemPricesToClient: quote.showItemPricesToClient }
+        : {}),
+      ...(quote.groupIdenticalProductsInProposal !== undefined
+        ? { projectGroupIdenticalProducts: quote.groupIdenticalProductsInProposal }
+        : {}),
+      ...(quote.source ? { projectSource: quote.source } : {}),
+      ...(quote.propertyType ? { projectPropertyType: quote.propertyType } : {}),
+      ...(quote.floorLevel !== undefined ? { projectFloorLevel: quote.floorLevel } : {}),
+      ...(quote.interestedItems && quote.interestedItems.length > 0
+        ? { projectInterestedItems: quote.interestedItems }
+        : {}),
+      ...(quote.preferredVisitPeriod
+        ? { projectPreferredVisitPeriod: quote.preferredVisitPeriod }
+        : {}),
+      ...(quote.leadPhotos && quote.leadPhotos.length > 0
+        ? { projectLeadPhotos: quote.leadPhotos }
+        : {}),
     };
     const payload = {
       id: quote.id,
@@ -1123,6 +1196,14 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
           (typeof pricingExtra.projectExecutionStage === 'string'
             ? (pricingExtra.projectExecutionStage as ProjectExecutionStage)
             : undefined),
+        showItemPricesToClient:
+          typeof pricingExtra.projectShowItemPricesToClient === 'boolean'
+            ? Boolean(pricingExtra.projectShowItemPricesToClient)
+            : false,
+        groupIdenticalProductsInProposal:
+          typeof pricingExtra.projectGroupIdenticalProducts === 'boolean'
+            ? Boolean(pricingExtra.projectGroupIdenticalProducts)
+            : true,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
@@ -1149,6 +1230,21 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
                 ?.pixHolder === 'string'
                 ? String((sRow.infinite_pay_rates as Record<string, unknown>).pixHolder)
                 : local.settings.pixHolder ?? ''),
+            hapticsEnabled:
+              typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+                ?.hapticsEnabled === 'boolean'
+                ? Boolean(
+                    (sRow.infinite_pay_rates as Record<string, unknown>).hapticsEnabled
+                  )
+                : local.settings.hapticsEnabled ?? true,
+            whatsappBusinessPreferred:
+              typeof (sRow.infinite_pay_rates as Record<string, unknown> | undefined)
+                ?.whatsappBusinessPreferred === 'boolean'
+                ? Boolean(
+                    (sRow.infinite_pay_rates as Record<string, unknown>)
+                      .whatsappBusinessPreferred
+                  )
+                : local.settings.whatsappBusinessPreferred ?? true,
           }
         : local.settings;
 
@@ -1213,6 +1309,41 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
     glassTypes: local.glassTypes,
     products: local.products,
   };
+}
+
+export async function fetchPublicCompanyProfile(): Promise<ForzaSettings> {
+  const local = readLocalState();
+  const client = getSupabaseClient();
+  if (!client || isOfflineNow()) {
+    return local.settings;
+  }
+  try {
+    const { data: sRow } = await client
+      .from('app_settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle();
+    if (!sRow) return local.settings;
+    const extraRates = sRow.infinite_pay_rates as Record<string, unknown> | undefined;
+    return {
+      ...local.settings,
+      companyName: sRow.company_name ?? local.settings.companyName,
+      slogan: sRow.slogan ?? local.settings.slogan,
+      logoUrl: sRow.logo_url ?? local.settings.logoUrl,
+      whatsappTeam: sRow.whatsapp_team ?? local.settings.whatsappTeam,
+      instagramUrl: sRow.instagram_url ?? local.settings.instagramUrl,
+      hapticsEnabled:
+        typeof extraRates?.hapticsEnabled === 'boolean'
+          ? Boolean(extraRates.hapticsEnabled)
+          : local.settings.hapticsEnabled ?? true,
+      whatsappBusinessPreferred:
+        typeof extraRates?.whatsappBusinessPreferred === 'boolean'
+          ? Boolean(extraRates.whatsappBusinessPreferred)
+          : local.settings.whatsappBusinessPreferred ?? true,
+    };
+  } catch {
+    return local.settings;
+  }
 }
 
 /**

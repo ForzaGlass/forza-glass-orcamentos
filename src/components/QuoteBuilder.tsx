@@ -24,6 +24,10 @@ import {
   Loader2,
   UserCheck,
   Wallet,
+  Building2,
+  Home,
+  Camera,
+  UserPlus,
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
@@ -87,7 +91,6 @@ import {
 } from '../data/seedData';
 import {
   buildClientProposalUrl,
-  buildClientWhatsAppUrl,
   buildInternalSummaryText,
   buildInternalSummaryWhatsAppUrl,
 } from '../utils/whatsapp';
@@ -97,6 +100,7 @@ import { SearchableSelect } from './SearchableSelect';
 import { BrandMark } from './BrandVisuals';
 import { Cortina3DPreview } from './Cortina3DPreview';
 import { CurtainGlassAlertBadge } from './CurtainGlassAlertBadge';
+import { WhatsAppDispatchModal } from './WhatsAppDispatchModal';
 
 interface QuoteBuilderProps {
   initialQuote: Quote | null;
@@ -210,6 +214,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [customExtraCost, setCustomExtraCost] = useState('0');
   const [manualKitCostInput, setManualKitCostInput] = useState('');
   const [itemLaborCostInput, setItemLaborCostInput] = useState('');
+  const [itemOutsourcedLaborCostInput, setItemOutsourcedLaborCostInput] = useState('');
+  const [itemEnvironmentLabelInput, setItemEnvironmentLabelInput] = useState('');
   const [customIsRawUnpainted, setCustomIsRawUnpainted] = useState(false);
   const [itemIsPremium, setItemIsPremium] = useState<boolean>(() => {
     const firstProd = products[0];
@@ -245,7 +251,11 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [leftSheetCountInput, setLeftSheetCountInput] = useState('2');
   const [rightWidthInput, setRightWidthInput] = useState('1.40');
   const [rightSheetCountInput, setRightSheetCountInput] = useState('2');
-  const [floorLevelInput, setFloorLevelInput] = useState<string>('');
+  const [floorLevelInput, setFloorLevelInput] = useState<string>(() =>
+    initialQuote?.floorLevel !== null && initialQuote?.floorLevel !== undefined
+      ? String(initialQuote.floorLevel)
+      : ''
+  );
 
   // Project Warranties (editable in builder, visible on client proposal & PDF)
   const [warranties, setWarranties] = useState<ProjectWarrantyItem[]>(() =>
@@ -279,6 +289,11 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     useState<boolean>(
       initialQuote?.paymentTerms?.allowRemainingAfterInstallation ?? true
     );
+  const [showItemPricesToClient, setShowItemPricesToClient] = useState<boolean>(
+    initialQuote?.showItemPricesToClient ?? false
+  );
+  const [groupIdenticalProductsInProposal, setGroupIdenticalProductsInProposal] =
+    useState<boolean>(initialQuote?.groupIdenticalProductsInProposal ?? true);
 
   // Internal expenses & profit (all string inputs supporting comma and dot)
   // Note: When editing an existing quote with generalLaborCost defined, use generalLaborCost so itemsLaborCost isn't double-counted.
@@ -340,6 +355,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [savedNotice, setSavedNotice] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [showInternalTextModal, setShowInternalTextModal] = useState(false);
+  const [showClientWhatsAppModal, setShowClientWhatsAppModal] = useState(false);
+  const [lightboxLeadPhoto, setLightboxLeadPhoto] = useState<string | null>(null);
   const [showWarrantyMenu, setShowWarrantyMenu] = useState(false);
   const warrantyMenuRef = useRef<HTMLDivElement | null>(null);
   const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
@@ -452,6 +469,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       (!prod?.allow6m || (prod?.cost6m ?? 0) <= 0);
     const extraCost = parseDecimalInput(customExtraCost);
     const itemLaborCost = parseDecimalInput(itemLaborCostInput);
+    const itemOutsourcedLaborCost = parseDecimalInput(itemOutsourcedLaborCostInput);
     const manualTotalCost =
       manualItemTotalInput.trim() !== ''
         ? parseDecimalInput(manualItemTotalInput)
@@ -496,6 +514,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       extraMaterialCost: extraCost,
       manualTotalCost,
       laborCost: itemLaborCost,
+      outsourcedLaborCost: itemOutsourcedLaborCost,
       cutPlan,
       glassCurtainConfig,
     });
@@ -547,6 +566,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       catalogMissingKitPrice,
       extraCost,
       itemLaborCost,
+      itemOutsourcedLaborCost,
       manualTotalCost,
       isRawUnpainted,
       cutPlan,
@@ -577,6 +597,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     customGlassPrice,
     manualKitCostInput,
     itemLaborCostInput,
+    itemOutsourcedLaborCostInput,
     manualItemTotalInput,
     editingItemId,
     editingReusedLeftoverId,
@@ -599,6 +620,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setCustomGlassPrice('');
     setManualKitCostInput('');
     setItemLaborCostInput('');
+    setItemOutsourcedLaborCostInput('');
+    setItemEnvironmentLabelInput('');
     setCustomExtraCost('0');
     setManualItemTotalInput('');
   };
@@ -655,6 +678,12 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setItemLaborCostInput(
       item.laborCost && item.laborCost > 0 ? toComma(item.laborCost) : ''
     );
+    setItemOutsourcedLaborCostInput(
+      item.outsourcedLaborCost && item.outsourcedLaborCost > 0
+        ? toComma(item.outsourcedLaborCost)
+        : ''
+    );
+    setItemEnvironmentLabelInput(item.environmentLabel ?? '');
 
     setItemIsPremium(Boolean(item.isPremium));
     setSelectedColor(item.colorName);
@@ -748,6 +777,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       extraMaterialCost: d.extraCost,
       manualTotalCost: d.manualTotalCost,
       laborCost: d.itemLaborCost,
+      outsourcedLaborCost: d.itemOutsourcedLaborCost,
       cutPlan,
       glassCurtainConfig: d.glassCurtainConfig,
     });
@@ -763,6 +793,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       isCustom: itemMode === 'custom',
       productId: d.prod?.id ?? null,
       productName,
+      environmentLabel: itemEnvironmentLabelInput.trim() || undefined,
       category: d.prod ? d.prod.category : customCategory,
       brandId: d.brand?.id ?? null,
       brandName: d.brand ? d.brand.name : customBrandName.trim(),
@@ -812,6 +843,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       extraMaterialCost: d.extraCost,
       manualTotalCost: d.manualTotalCost,
       laborCost: financials.laborCost,
+      outsourcedLaborCost: financials.outsourcedLaborCost,
       isRawUnpainted: d.isRawUnpainted,
       isPremium: itemIsPremium,
       reusedLeftoverId: activeLeftover?.id ?? null,
@@ -842,6 +874,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setCustomGlassPrice('');
     setManualKitCostInput('');
     setItemLaborCostInput('');
+    setItemOutsourcedLaborCostInput('');
+    setItemEnvironmentLabelInput('');
     setCustomExtraCost('0');
     setManualItemTotalInput('');
     if (itemMode === 'custom') {
@@ -1242,6 +1276,14 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       status === 'Aguardando Confirmação' || status === 'Obra Fechada'
         ? resolveEffectiveExecutionStage(status, executionStage)
         : executionStage,
+    showItemPricesToClient,
+    groupIdenticalProductsInProposal,
+    source: initialQuote?.source ?? 'admin',
+    propertyType: initialQuote?.propertyType,
+    floorLevel: initialQuote?.floorLevel ?? null,
+    interestedItems: initialQuote?.interestedItems,
+    preferredVisitPeriod: initialQuote?.preferredVisitPeriod,
+    leadPhotos: initialQuote?.leadPhotos,
     createdAt: initialQuote?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
@@ -1352,21 +1394,21 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
             </span>
           </button>
 
-          <a
-            href={buildClientWhatsAppUrl(currentSnapshotQuote, settings)}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            data-builder-send-proposal-btn="true"
             onClick={() => {
               triggerHapticFeedback('light');
               if (clientName.trim() && items.length > 0) {
                 void onSaveQuote(currentSnapshotQuote);
               }
+              setShowClientWhatsAppModal(true);
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             <Send className="w-3.5 h-3.5" />
             <span>Enviar Proposta ao Cliente</span>
-          </a>
+          </button>
 
           <button
             type="button"
@@ -1422,12 +1464,96 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
         <div className="xl:col-span-7 space-y-6">
           {/* 1. Cliente, Visita Técnica e Prazo */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <h2 className="font-display text-base font-semibold text-slate-900">
                 1. Dados do Cliente, Visita & Prazo
               </h2>
-              <span className="font-mono text-xs text-slate-500">{quoteNumber}</span>
+              <span className="font-mono text-xs text-slate-500 whitespace-nowrap shrink-0">
+                {quoteNumber}
+              </span>
             </div>
+
+            {(initialQuote?.source === 'client_self_registration' ||
+              (initialQuote?.interestedItems && initialQuote.interestedItems.length > 0) ||
+              (initialQuote?.leadPhotos && initialQuote.leadPhotos.length > 0)) && (
+              <div
+                data-builder-lead-banner="true"
+                className="p-3.5 rounded-xl bg-cyan-50/70 border border-cyan-200 space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 font-bold text-[#0077A8]">
+                    <UserPlus className="w-4 h-4 shrink-0" />
+                    <span>Pré-Cadastro Enviado pelo Cliente</span>
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 text-slate-700 font-semibold">
+                    {initialQuote?.propertyType === 'predio' ? (
+                      <>
+                        <Building2 className="w-3.5 h-3.5 text-[#00A8E8]" />
+                        <span>
+                          Prédio / Apartamento
+                          {initialQuote.floorLevel !== null &&
+                          initialQuote.floorLevel !== undefined
+                            ? ` · ${formatFloorLevelLabel(initialQuote.floorLevel)}`
+                            : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Home className="w-3.5 h-3.5 text-[#00A8E8]" />
+                        <span>Casa / Térreo</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {initialQuote?.preferredVisitPeriod && (
+                  <div className="text-slate-700">
+                    <span className="font-semibold">Turno preferido para visita:</span>{' '}
+                    {initialQuote.preferredVisitPeriod}
+                  </div>
+                )}
+
+                {initialQuote?.interestedItems && initialQuote.interestedItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-slate-700 mr-1">Interesse em:</span>
+                    {initialQuote.interestedItems.map((itemLabel) => (
+                      <span
+                        key={itemLabel}
+                        className="px-2 py-0.5 rounded-md bg-white border border-cyan-200 text-slate-800 font-medium"
+                      >
+                        {itemLabel}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {initialQuote?.leadPhotos && initialQuote.leadPhotos.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                      <Camera className="w-3.5 h-3.5 text-[#00A8E8]" />
+                      <span>Fotos enviadas pelo cliente ({initialQuote.leadPhotos.length}):</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {initialQuote.leadPhotos.map((photoUrl, pIdx) => (
+                        <button
+                          key={`${photoUrl}-${pIdx}`}
+                          type="button"
+                          onClick={() => setLightboxLeadPhoto(photoUrl)}
+                          className="w-16 h-16 rounded-lg overflow-hidden border border-cyan-200 bg-white hover:border-[#00A8E8] cursor-pointer"
+                          title={`Ampliar foto ${pIdx + 1}`}
+                        >
+                          <img
+                            src={photoUrl}
+                            alt={`Foto do local ${pIdx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {clients.length > 0 && (
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
@@ -2054,6 +2180,23 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
 
             {/* Common measurements, color & glass */}
             <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="quote-item-environment-input"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Ambiente / Local da Instalação (opcional)
+                </label>
+                <input
+                  id="quote-item-environment-input"
+                  type="text"
+                  value={itemEnvironmentLabelInput}
+                  onChange={(e) => setItemEnvironmentLabelInput(e.target.value)}
+                  placeholder="Ex: Suíte Master, Banheiro Social, Sacada Gourmet"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white"
+                />
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <SearchableSelect
                   id="quote-glass-search"
@@ -2094,7 +2237,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </div>
               </div>
 
-              {/* Per-item kit cost override + glass m² override + extra cost + per-item labor + direct total value override */}
+              {/* Per-item kit cost override + glass m² override + own labor + outsourced labor + extra cost + direct total override */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50/70 border border-slate-200 items-end">
                 <div>
                   <label
@@ -2152,7 +2295,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     htmlFor="quote-item-labor-input"
                     className="block text-[11px] font-medium text-slate-700 mb-1"
                   >
-                    Mão de Obra do Produto (R$)
+                    Sua Mão de Obra (R$)
                   </label>
                   <input
                     id="quote-item-labor-input"
@@ -2164,6 +2307,27 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                       setItemLaborCostInput(e.target.value.replace(/[^0-9.,]/g, ''))
                     }
                     className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="quote-item-outsourced-labor-input"
+                    className="block text-[11px] font-medium text-amber-800 mb-1"
+                  >
+                    M.O. de Terceiro (R$)
+                  </label>
+                  <input
+                    id="quote-item-outsourced-labor-input"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0,00 (instalador externo)"
+                    value={itemOutsourcedLaborCostInput}
+                    onChange={(e) =>
+                      setItemOutsourcedLaborCostInput(
+                        e.target.value.replace(/[^0-9.,]/g, '')
+                      )
+                    }
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-amber-300/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
                   />
                 </div>
                 <div>
@@ -2185,12 +2349,12 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
                   />
                 </div>
-                <div className="sm:col-span-2 lg:col-span-2">
+                <div>
                   <label
                     htmlFor="quote-manual-total-input"
                     className="block text-[11px] font-medium text-slate-700 mb-1"
                   >
-                    Valor Manual Total Materiais (R$)
+                    Valor Manual Materiais (R$)
                   </label>
                   <input
                     id="quote-manual-total-input"
@@ -2836,14 +3000,31 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   </div>
                 </div>
 
-                {draftItemPreview.financials.laborCost > 0 && (
-                  <div className="bg-white border border-slate-200/90 rounded-lg px-3 py-2 flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800">
-                      Mão de Obra deste Produto:
-                    </span>
-                    <span className="font-mono font-bold text-slate-900 tabular-nums">
-                      {formatCurrencyBRL(draftItemPreview.financials.laborCost)}
-                    </span>
+                {(draftItemPreview.financials.laborCost > 0 ||
+                  draftItemPreview.financials.outsourcedLaborCost > 0) && (
+                  <div className="bg-white border border-slate-200/90 rounded-lg px-3 py-2 space-y-1 text-xs">
+                    {draftItemPreview.financials.laborCost > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">
+                          Sua Mão de Obra neste Produto:
+                        </span>
+                        <span className="font-mono font-bold text-slate-900 tabular-nums">
+                          {formatCurrencyBRL(draftItemPreview.financials.laborCost)}
+                        </span>
+                      </div>
+                    )}
+                    {draftItemPreview.financials.outsourcedLaborCost > 0 && (
+                      <div className="flex items-center justify-between text-amber-800">
+                        <span className="font-semibold">
+                          Mão de Obra Terceirizada (Instalador):
+                        </span>
+                        <span className="font-mono font-bold tabular-nums">
+                          {formatCurrencyBRL(
+                            draftItemPreview.financials.outsourcedLaborCost
+                          )}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2965,10 +3146,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                           : ''
                       }`}
                     >
-                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3.5">
+                      <div className="flex flex-col gap-2.5">
                         <div
                           data-quote-item-specs={idx}
-                          className="flex-1 min-w-0 space-y-1.5"
+                          className="w-full min-w-0 space-y-1.5"
                         >
                           <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                             <span>
@@ -2977,6 +3158,11 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                                 ({item.quantity}x)
                               </span>
                             </span>
+                            {item.environmentLabel && (
+                              <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                                {item.environmentLabel}
+                              </span>
+                            )}
                             {editingItemId === item.id && (
                               <span className="px-1.5 py-0.5 rounded bg-[#00A8E8] text-white text-[10px] font-semibold">
                                 Em edição
@@ -2997,6 +3183,14 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                             {item.isRawUnpainted && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
                                 Cru / Sem Pintura
+                              </span>
+                            )}
+                            {(item.outsourcedLaborCost ?? 0) > 0 && (
+                              <span
+                                data-outsourced-item-badge="true"
+                                className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-[10px] font-semibold text-amber-800"
+                              >
+                                Terceirizado {formatCurrencyBRL(item.outsourcedLaborCost ?? 0)}
                               </span>
                             )}
                           </div>
@@ -3109,12 +3303,12 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                           </div>
                         </div>
 
-                        <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-3 pt-2.5 sm:pt-0 border-t border-slate-100 sm:border-t-0 shrink-0">
-                          <div className="text-left sm:text-right min-w-0">
+                        <div className="w-full flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
+                          <div className="text-left min-w-0">
                             <div className="font-mono text-sm font-bold text-slate-900 tabular-nums">
                               {formatCurrencyBRL(item.totalItemCost)}
                             </div>
-                            <div className="text-[11px] font-mono text-slate-500 tabular-nums flex flex-wrap sm:justify-end gap-x-1.5">
+                            <div className="text-[11px] font-mono text-slate-500 tabular-nums flex flex-wrap gap-x-1.5 gap-y-0.5">
                               <span className="whitespace-nowrap">
                                 Vidro {formatCurrencyBRL(item.glassCost)}
                               </span>
@@ -3130,7 +3324,16 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="whitespace-nowrap">
-                                    M.O. {formatCurrencyBRL(item.laborCost ?? 0)}
+                                    Sua M.O. {formatCurrencyBRL(item.laborCost ?? 0)}
+                                  </span>
+                                </>
+                              )}
+                              {(item.outsourcedLaborCost ?? 0) > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="whitespace-nowrap text-amber-700 font-semibold">
+                                    Terceirizado{' '}
+                                    {formatCurrencyBRL(item.outsourcedLaborCost ?? 0)}
                                   </span>
                                 </>
                               )}
@@ -3605,25 +3808,36 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
               )}
             </div>
 
-            {/* 3. Mão de Obra / Instalação / Insumos (R$) */}
+            {/* 3. Mão de Obra Própria & Terceirizada (R$) */}
             <div className="p-3.5 rounded-xl bg-slate-800/75 border border-slate-700/80 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="labor-installation-cost"
                   className="text-xs font-semibold text-slate-200"
                 >
-                  3. Mão de Obra / Instalação / Insumos (R$)
+                  3. Sua Mão de Obra / Terceirizados (R$)
                 </label>
                 <span className="text-[10px] text-slate-400">Separado do lucro</span>
               </div>
               {(internalCosts.itemsLaborCost ?? 0) > 0 && (
                 <div className="flex items-center justify-between text-[11px] text-cyan-300 bg-slate-900/60 px-2.5 py-1.5 rounded-lg">
-                  <span>Mão de obra individual dos itens:</span>
+                  <span>Sua M.O. individual dos itens:</span>
                   <span
                     data-items-labor-cost="true"
                     className="font-mono font-semibold tabular-nums"
                   >
                     {formatCurrencyBRL(internalCosts.itemsLaborCost ?? 0)}
+                  </span>
+                </div>
+              )}
+              {(internalCosts.itemsOutsourcedLaborCost ?? 0) > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 px-2.5 py-1.5 rounded-lg">
+                  <span>M.O. Terceirizada (instalador externo):</span>
+                  <span
+                    data-items-outsourced-labor-cost="true"
+                    className="font-mono font-semibold tabular-nums"
+                  >
+                    {formatCurrencyBRL(internalCosts.itemsOutsourcedLaborCost ?? 0)}
                   </span>
                 </div>
               )}
@@ -3637,15 +3851,16 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 }
                 placeholder={
                   (internalCosts.itemsLaborCost ?? 0) > 0
-                    ? 'Mão de obra adicional geral (opcional)'
+                    ? 'Sua M.O. adicional geral (opcional)'
                     : '0,00'
                 }
-                aria-label="Mão de Obra / Instalação / Insumos (R$)"
+                aria-label="Mão de Obra Própria Geral (R$)"
                 className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
               />
-              {(internalCosts.itemsLaborCost ?? 0) > 0 && (
+              {((internalCosts.itemsLaborCost ?? 0) > 0 ||
+                (internalCosts.itemsOutsourcedLaborCost ?? 0) > 0) && (
                 <div className="flex items-center justify-between text-[11px] text-slate-300 pt-0.5">
-                  <span>Total Mão de Obra (Itens + Geral):</span>
+                  <span>Total Mão de Obra (Própria + Terceiro):</span>
                   <span className="font-mono font-bold text-white tabular-nums">
                     {formatCurrencyBRL(internalCosts.laborInstallationCost ?? 0)}
                   </span>
@@ -3834,11 +4049,23 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </span>
               </div>
               <div className="flex justify-between text-slate-300">
-                <span>Mão de Obra / Instalação / Insumos</span>
+                <span>Sua Mão de Obra</span>
                 <span className="font-mono tabular-nums">
-                  {formatCurrencyBRL(internalCosts.laborInstallationCost ?? 0)}
+                  {formatCurrencyBRL(
+                    internalCosts.ownLaborTotalCost ??
+                      internalCosts.laborInstallationCost ??
+                      0
+                  )}
                 </span>
               </div>
+              {(internalCosts.itemsOutsourcedLaborCost ?? 0) > 0 && (
+                <div className="flex justify-between text-amber-200">
+                  <span>Mão de Obra Terceirizada (Terceiros)</span>
+                  <span className="font-mono tabular-nums">
+                    {formatCurrencyBRL(internalCosts.itemsOutsourcedLaborCost ?? 0)}
+                  </span>
+                </div>
+              )}
               {internalCosts.insumosCost +
                 internalCosts.fuelCost +
                 internalCosts.helperTotalCost +
@@ -3980,7 +4207,77 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   </div>
                 </div>
               </div>
+
+              {(internalCosts.ownLaborTotalCost ?? 0) > 0 && (
+                <div
+                  data-total-forza-earnings="true"
+                  className="rounded-lg bg-emerald-950/60 border border-emerald-500/35 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                >
+                  <span className="font-medium text-emerald-200">
+                    Ganho Total Forza Glass (Sua M.O. + Lucro):
+                  </span>
+                  <span className="font-mono text-sm font-bold text-emerald-300 tabular-nums">
+                    {formatCurrencyBRL(
+                      roundCurrency(
+                        (internalCosts.ownLaborTotalCost ?? 0) +
+                          pricing.netProfitAtCashPrice
+                      )
+                    )}
+                  </span>
+                </div>
+              )}
             </div>
+          </section>
+
+          {/* Exibição na Proposta do Cliente */}
+          <section
+            data-proposal-display-options="true"
+            className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+          >
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              Exibição na Proposta do Cliente
+            </h3>
+            <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+              <input
+                id="quote-show-item-prices"
+                type="checkbox"
+                checked={showItemPricesToClient}
+                onChange={(e) => {
+                  triggerHapticFeedback('light');
+                  setShowItemPricesToClient(e.target.checked);
+                }}
+                className="mt-0.5 rounded border-slate-300 text-[#00A8E8]"
+              />
+              <div>
+                <div className="font-semibold text-slate-900">
+                  Exibir valor individual de cada produto
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Quando ativado, mostra o valor comercial de venda de cada item na proposta (sem nunca revelar custo de vidro, kit, terceirizado ou lucro).
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer pt-2 border-t border-slate-100">
+              <input
+                id="quote-group-identical-products"
+                type="checkbox"
+                checked={groupIdenticalProductsInProposal}
+                onChange={(e) => {
+                  triggerHapticFeedback('light');
+                  setGroupIdenticalProductsInProposal(e.target.checked);
+                }}
+                className="mt-0.5 rounded border-slate-300 text-[#00A8E8]"
+              />
+              <div>
+                <div className="font-semibold text-slate-900">
+                  Agrupar produtos iguais na proposta
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Reúne itens do mesmo modelo em um único cartão com fotos e descrição única, listando abaixo as medidas e ambientes de cada unidade.
+                </div>
+              </div>
+            </label>
           </section>
 
           {/* Condições de Sinal & Pagamento do Restante */}
@@ -4374,6 +4671,41 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 <span>Abrir WhatsApp da Equipe</span>
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      <WhatsAppDispatchModal
+        open={showClientWhatsAppModal}
+        quote={currentSnapshotQuote}
+        settings={settings}
+        onClose={() => setShowClientWhatsAppModal(false)}
+      />
+
+      {lightboxLeadPhoto && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxLeadPhoto(null)}
+          className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-2xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl border border-slate-200"
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxLeadPhoto(null)}
+              aria-label="Fechar foto"
+              className="absolute top-3 right-3 p-2 rounded-lg bg-slate-950/75 text-white hover:bg-slate-900 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <img
+              src={lightboxLeadPhoto}
+              alt="Foto enviada pelo cliente"
+              className="w-full max-h-[80vh] object-contain bg-slate-900"
+            />
           </div>
         </div>
       )}

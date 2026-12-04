@@ -103,6 +103,8 @@ export interface ForzaSettings {
   infinitePayRates: InfinitePayRates;
   pixKey?: string;
   pixHolder?: string;
+  hapticsEnabled?: boolean;
+  whatsappBusinessPreferred?: boolean;
 }
 
 export interface PartnerBrand {
@@ -233,7 +235,9 @@ export interface QuoteItem {
   manualKitCost?: number | null; // optional per-item kit price override when catalog product has no kit cost
   extraMaterialCost: number; // optional manual accessory/kit override
   manualTotalCost?: number | null;
-  laborCost?: number; // optional individual labor cost for this item
+  laborCost?: number; // optional individual own labor cost for this item
+  outsourcedLaborCost?: number; // optional third-party installer cost for this item
+  environmentLabel?: string; // optional location/room label (e.g. Suíte Casal, Sacada)
   isRawUnpainted?: boolean;
   isPremium?: boolean;
   reusedLeftoverId: string | null;
@@ -295,7 +299,9 @@ export interface QuoteInternalCosts {
   kitTotalCost?: number;
   totalBilledAreaM2?: number;
   itemsLaborCost?: number;
+  itemsOutsourcedLaborCost?: number;
   generalLaborCost?: number;
+  ownLaborTotalCost?: number;
   laborInstallationCost?: number;
   materialsCost: number;
   insumosPercent: number;
@@ -358,6 +364,14 @@ export interface Quote {
   approvedAt: string | null;
   approvalCode?: string | null;
   executionStage?: ProjectExecutionStage;
+  showItemPricesToClient?: boolean;
+  groupIdenticalProductsInProposal?: boolean;
+  source?: 'admin' | 'client_self_registration';
+  propertyType?: 'casa' | 'predio';
+  floorLevel?: number | null;
+  interestedItems?: string[];
+  preferredVisitPeriod?: string;
+  leadPhotos?: string[];
   createdAt: string;
   updatedAt: string;
 }

@@ -15,7 +15,7 @@ import {
   testSupabaseConnection,
   uploadImageAsset,
 } from '../services/supabaseClient';
-import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
+import { triggerHapticFeedback, setHapticsEnabled, useActionFeedback } from '../utils/haptics';
 import { ForzaLogo, isLegacyFullBannerLogo } from './BrandVisuals';
 
 interface SettingsAdminProps {
@@ -191,15 +191,23 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                WhatsApp da Equipe (Resumo Interno)
+              <label
+                htmlFor="settings-whatsapp-team"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                WhatsApp Oficial da Empresa (Envio e Recebimento)
               </label>
               <input
+                id="settings-whatsapp-team"
                 type="text"
                 value={form.whatsappTeam}
                 onChange={(e) => setForm({ ...form, whatsappTeam: e.target.value })}
+                placeholder="(21) 99713-9312"
                 className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg"
               />
+              <span className="text-[11px] text-slate-500 mt-0.5 block">
+                Número comercial da Forza Glass exibido nas propostas e alertas ({form.whatsappTeam || '21 99713-9312'}).
+              </span>
             </div>
 
             <div>
@@ -264,6 +272,53 @@ export const SettingsAdmin: React.FC<SettingsAdminProps> = ({
                 placeholder="Ex: Forza Glass Ltda · Banco Inter"
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
               />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-3 pt-1 space-y-2.5">
+              <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    Vibração & Feedback Tátil no Celular
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Vibra discretamente no teclado de PIN e nos principais botões de ação (em aparelhos Android compatíveis).
+                  </div>
+                </div>
+                <input
+                  id="settings-haptics-enabled"
+                  type="checkbox"
+                  checked={form.hapticsEnabled ?? true}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setHapticsEnabled(enabled);
+                    if (enabled) triggerHapticFeedback('confirm');
+                    setForm({ ...form, hapticsEnabled: enabled });
+                  }}
+                  className="w-4 h-4 rounded border-slate-300 text-[#00A8E8] shrink-0"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 cursor-pointer">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    Priorizar WhatsApp Business ao Enviar Propostas
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    Direciona os envios para o app WhatsApp Business no celular (evitando abrir o WhatsApp pessoal por engano).
+                  </div>
+                </div>
+                <input
+                  id="settings-whatsapp-business-preferred"
+                  type="checkbox"
+                  checked={form.whatsappBusinessPreferred ?? true}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    triggerHapticFeedback('light');
+                    setForm({ ...form, whatsappBusinessPreferred: checked });
+                  }}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 shrink-0"
+                />
+              </label>
             </div>
           </div>
         </section>

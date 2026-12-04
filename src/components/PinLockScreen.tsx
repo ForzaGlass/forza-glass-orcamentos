@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, ArrowRight, ShieldCheck } from 'lucide-react';
 import { ForzaLogo } from './BrandVisuals';
+import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 
 interface PinLockScreenProps {
   expectedPin: string;
@@ -19,25 +20,38 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const { activeKey: activePadKey, trigger: triggerPadFeedback } =
+    useActionFeedback(180);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (pin.trim() === expectedPin.trim()) {
+      triggerHapticFeedback('confirm');
       setError('');
       onUnlock();
     } else {
+      triggerHapticFeedback('danger');
+      triggerPadFeedback('submit-error', 'danger');
       setError('PIN incorreto. Verifique o código de acesso interno.');
       setPin('');
     }
   };
 
   const handleDigit = (digit: string) => {
+    triggerPadFeedback(`digit-${digit}`, 'light');
     if (pin.length >= 8) return;
     setError('');
     setPin((prev) => prev + digit);
   };
 
+  const handleClear = () => {
+    triggerPadFeedback('clear', 'light');
+    setPin('');
+    setError('');
+  };
+
   const handleBackspace = () => {
+    triggerPadFeedback('backspace', 'light');
     setError('');
     setPin((prev) => prev.slice(0, -1));
   };
@@ -92,7 +106,9 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           {error && (
             <p
               role="alert"
-              className="text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2"
+              className={`text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2 ${
+                activePadKey === 'submit-error' ? 'animate-forza-danger' : ''
+              }`}
             >
               {error}
             </p>
@@ -103,33 +119,50 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               <button
                 key={d}
                 type="button"
+                data-pin-key={d}
                 onClick={() => handleDigit(d)}
-                className="h-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100 font-mono text-base font-semibold text-slate-800 transition-colors"
+                className={`h-11 rounded-xl border font-mono text-base font-semibold transition-all cursor-pointer active:scale-95 ${
+                  activePadKey === `digit-${d}`
+                    ? 'border-[#00A8E8] bg-cyan-50 text-[#0077A8] shadow-xs'
+                    : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'
+                }`}
               >
                 {d}
               </button>
             ))}
             <button
               type="button"
-              onClick={() => {
-                setPin('');
-                setError('');
-              }}
-              className="h-11 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-600 transition-colors"
+              data-pin-key="clear"
+              onClick={handleClear}
+              className={`h-11 rounded-xl border text-xs font-medium transition-all cursor-pointer active:scale-95 ${
+                activePadKey === 'clear'
+                  ? 'border-[#00A8E8] bg-cyan-50 text-[#0077A8]'
+                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600'
+              }`}
             >
               Limpar
             </button>
             <button
               type="button"
+              data-pin-key="0"
               onClick={() => handleDigit('0')}
-              className="h-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100 font-mono text-base font-semibold text-slate-800 transition-colors"
+              className={`h-11 rounded-xl border font-mono text-base font-semibold transition-all cursor-pointer active:scale-95 ${
+                activePadKey === 'digit-0'
+                  ? 'border-[#00A8E8] bg-cyan-50 text-[#0077A8] shadow-xs'
+                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'
+              }`}
             >
               0
             </button>
             <button
               type="button"
+              data-pin-key="backspace"
               onClick={handleBackspace}
-              className="h-11 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-600 transition-colors"
+              className={`h-11 rounded-xl border text-xs font-medium transition-all cursor-pointer active:scale-95 ${
+                activePadKey === 'backspace'
+                  ? 'border-[#00A8E8] bg-cyan-50 text-[#0077A8]'
+                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600'
+              }`}
             >
               Apagar
             </button>
@@ -137,7 +170,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
           <button
             type="submit"
-            className="w-full h-11 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full h-11 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
           >
             <span>Entrar no Sistema</span>
             <ArrowRight className="w-4 h-4" />

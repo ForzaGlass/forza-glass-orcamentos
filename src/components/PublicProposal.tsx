@@ -33,6 +33,7 @@ import {
 } from '../types/forza';
 import {
   buildGlassCurtainConfigFromItem,
+  computeCommercialItemPrices,
   evaluateCurtainGlassRecommendation,
   formatCpfCnpj,
   formatCurrencyBRL,
@@ -41,6 +42,7 @@ import {
   formatMeters,
   formatWarrantyDuration,
   generateApprovalProtocolCode,
+  groupProposalItems,
   isPremiumPartnerBrand,
   parseTechnicalBullets,
   resolveApprovalTimelineSteps,
@@ -48,6 +50,7 @@ import {
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
+  roundCurrency,
   validateCpfOrCnpj,
 } from '../utils/calculations';
 import { createDefaultWarranties } from '../data/seedData';
@@ -377,6 +380,15 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
   const projectWarranties = (
     quote.warranties !== undefined ? quote.warranties : createDefaultWarranties()
   ).filter((w) => w.title.trim().length > 0);
+
+  const proposalGroups = groupProposalItems(
+    quote.items,
+    quote.groupIdenticalProductsInProposal ?? true
+  );
+  const showItemPrices = Boolean(quote.showItemPricesToClient);
+  const commercialPrices = showItemPrices
+    ? computeCommercialItemPrices(quote)
+    : null;
 
   // Check if any item is Cortina de Vidro da Olgacolor for Instituto Falcão Bauer highlight
   const hasOlgacolorGlassCurtain = quote.items.some(
@@ -869,7 +881,9 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
           </h2>
 
           <div className="space-y-5">
-            {quote.items.map((item, idx) => {
+            {proposalGroups.map((group, idx) => {
+              const item = group.leadItem;
+              const isGroupedMulti = group.items.length > 1;
               const linkedBrand = item.brandId
                 ? brands.find((b) => b.id === item.brandId)
                 : undefined;
@@ -885,29 +899,55 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
               const showDistinctGlassBrandBlock =
                 Boolean(glassBrand) &&
                 (!isPremium || !brandName || glassBrand?.brandId !== item.brandId);
-              const curtainConfig = buildGlassCurtainConfigFromItem(item);
-              const curtainSummary = curtainConfig
-                ? resolveGlassCurtainSummary(curtainConfig)
+
+              const groupCommercialTotal = commercialPrices
+                ? roundCurrency(
+                    group.items.reduce(
+                      (sum, u) => sum + (commercialPrices[u.id]?.totalPrice ?? 0),
+                      0
+                    )
+                  )
                 : null;
-              const curtainNormRec =
-                item.category === 'Cortina de Vidro'
-                  ? evaluateCurtainGlassRecommendation({
-                      category: item.category,
-                      floorLevel: item.floorLevel,
-                      widthMeters: item.widthMeters,
-                      heightMeters: item.heightMeters,
-                      sheetCount: item.sheetCount,
-                      glassCurtainConfig: curtainConfig,
-                      glassThicknessMm: item.glassThicknessMm,
-                      glassTypeName: item.glassTypeName,
-                    })
-                  : null;
+              const singleItemCommercial = !isGroupedMulti && commercialPrices
+                ? commercialPrices[item.id] ?? null
+                : null;
+
+              const curtainUnits = group.items
+                .map((u, uIdx) => {
+                  const cfg = buildGlassCurtainConfigFromItem(u);
+                  if (!cfg) return null;
+                  const summary = resolveGlassCurtainSummary(cfg);
+                  const normRec =
+                    u.category === 'Cortina de Vidro'
+                      ? evaluateCurtainGlassRecommendation({
+                          category: u.category,
+                          floorLevel: u.floorLevel,
+                          widthMeters: u.widthMeters,
+                          heightMeters: u.heightMeters,
+                          sheetCount: u.sheetCount,
+                          glassCurtainConfig: cfg,
+                          glassThicknessMm: u.glassThicknessMm,
+                          glassTypeName: u.glassTypeName,
+                        })
+                      : null;
+                  return {
+                    unit: u,
+                    unitIndex: uIdx,
+                    config: cfg,
+                    summary,
+                    normRec,
+                  };
+                })
+                .filter(
+                  (entry): entry is NonNullable<typeof entry> => entry !== null
+                );
 
               if (isPremium) {
                 return (
                   <article
-                    key={item.id}
+                    key={group.groupKey}
                     data-premium-card="true"
+                    data-grouped-card={isGroupedMulti ? 'true' : 'false'}
                     className="bg-gradient-to-br from-white via-white to-cyan-50/40 border-2 border-[#00A8E8] rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12 shadow-sm print-avoid-break"
                   >
                     <div className="md:col-span-6 flex flex-col">
@@ -917,7 +957,7 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                         isPremium
                       />
                     </div>
-                    <div className="md:col-span-6 p-6 sm:p-7 flex flex-col justify-between gap-5">
+                    <div className="md:col-span-6 p-6 sm:p-7 flex flex-col justify-between gap-5 min-w-0">
                       <div className="space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-2">
@@ -928,6 +968,23 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                             <span className="text-xs font-medium text-slate-500">
                               Item {String(idx + 1).padStart(2, '0')} · {item.category}
                             </span>
+                            {!isGroupedMulti && item.environmentLabel?.trim() && (
+                              <span
+                                data-item-environment="true"
+                                className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                              >
+                                {item.environmentLabel.trim()}
+                              </span>
+                            )}
+                            {isGroupedMulti && (
+                              <span
+                                data-grouped-count-badge="true"
+                                className="px-2 py-0.5 rounded-md bg-cyan-50 border border-[#00A8E8]/35 text-[11px] font-semibold text-[#0077A8]"
+                              >
+                                {group.totalUnits}{' '}
+                                {group.totalUnits === 1 ? 'unidade' : 'unidades'} no projeto
+                              </span>
+                            )}
                           </div>
                           {brandName && (
                             <div className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 shadow-2xs">
@@ -940,40 +997,153 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                           )}
                         </div>
 
-                        <h3 className="font-display text-2xl font-bold text-slate-900 tracking-tight">
-                          {item.productName}
-                        </h3>
-
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
-                            <div className="text-[11px] text-slate-500">
-                              Medidas (L × A)
+                        <div className="flex flex-wrap items-center justify-between gap-2.5">
+                          <h3 className="font-display text-2xl font-bold text-slate-900 tracking-tight">
+                            {item.productName}
+                          </h3>
+                          {isGroupedMulti && groupCommercialTotal !== null && (
+                            <div
+                              data-grouped-commercial-total="true"
+                              className="px-3 py-1.5 rounded-xl bg-cyan-50/75 border border-[#00A8E8]/30 text-left sm:text-right"
+                            >
+                              <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#0077A8]">
+                                Subtotal do conjunto ({group.totalUnits} unid.)
+                              </span>
+                              <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                                {formatCurrencyBRL(groupCommercialTotal)}
+                              </span>
                             </div>
-                            <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums mt-0.5">
-                              {formatMeters(item.widthMeters)} ×{' '}
-                              {formatMeters(item.heightMeters)}
-                            </div>
-                          </div>
-                          <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
-                            <div className="text-[11px] text-slate-500">Quantidade</div>
-                            <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums mt-0.5">
-                              {item.quantity}{' '}
-                              {item.quantity === 1 ? 'unidade' : 'unidades'}
-                            </div>
-                          </div>
-                          <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
-                            <div className="text-[11px] text-slate-500">Acabamento</div>
-                            <div className="text-sm font-semibold text-slate-900 mt-0.5">
-                              {item.colorName}
-                            </div>
-                          </div>
-                          <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
-                            <div className="text-[11px] text-slate-500">Vidro</div>
-                            <div className="text-sm font-semibold text-slate-900 mt-0.5">
-                              {item.glassTypeName}
-                            </div>
-                          </div>
+                          )}
                         </div>
+
+                        {isGroupedMulti ? (
+                          <div
+                            data-grouped-units-list="true"
+                            className="space-y-2"
+                          >
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                              Unidades & Medidas deste Produto ({group.items.length} ambientes)
+                            </div>
+                            <div className="space-y-2">
+                              {group.items.map((unit, uIdx) => {
+                                const unitTitle =
+                                  unit.environmentLabel?.trim() ||
+                                  `Unidade ${String(uIdx + 1).padStart(2, '0')}`;
+                                const unitPriceInfo = commercialPrices
+                                  ? commercialPrices[unit.id]
+                                  : undefined;
+                                return (
+                                  <div
+                                    key={unit.id}
+                                    data-grouped-unit-row="true"
+                                    className="bg-white/95 border border-slate-200/90 rounded-xl p-3 space-y-1"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="text-[11px] font-mono font-bold text-[#0077A8] tabular-nums">
+                                          #{String(uIdx + 1).padStart(2, '0')}
+                                        </span>
+                                        <span className="text-sm font-semibold text-slate-900 truncate">
+                                          {unitTitle}
+                                        </span>
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-mono font-semibold text-slate-700 tabular-nums">
+                                          {unit.quantity}{' '}
+                                          {unit.quantity === 1 ? 'unid.' : 'unid.'}
+                                        </span>
+                                      </div>
+                                      {unitPriceInfo && (
+                                        <div
+                                          data-commercial-item-price="true"
+                                          className="text-right shrink-0"
+                                        >
+                                          <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                                            {formatCurrencyBRL(unitPriceInfo.totalPrice)}
+                                          </span>
+                                          {unit.quantity > 1 && (
+                                            <span className="block text-[10px] font-mono text-slate-500 tabular-nums">
+                                              {formatCurrencyBRL(unitPriceInfo.unitPrice)} cada
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                                      <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                                        {formatMeters(unit.widthMeters)} ×{' '}
+                                        {formatMeters(unit.heightMeters)}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{unit.colorName}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{unit.glassTypeName}</span>
+                                      {unit.floorLevel !== null &&
+                                        unit.floorLevel !== undefined && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>{formatFloorLevelLabel(unit.floorLevel)}</span>
+                                          </>
+                                        )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
+                                <div className="text-[11px] text-slate-500">
+                                  Medidas (L × A)
+                                </div>
+                                <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums mt-0.5">
+                                  {formatMeters(item.widthMeters)} ×{' '}
+                                  {formatMeters(item.heightMeters)}
+                                </div>
+                              </div>
+                              <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
+                                <div className="text-[11px] text-slate-500">Quantidade</div>
+                                <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums mt-0.5">
+                                  {item.quantity}{' '}
+                                  {item.quantity === 1 ? 'unidade' : 'unidades'}
+                                </div>
+                              </div>
+                              <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
+                                <div className="text-[11px] text-slate-500">Acabamento</div>
+                                <div className="text-sm font-semibold text-slate-900 mt-0.5">
+                                  {item.colorName}
+                                </div>
+                              </div>
+                              <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
+                                <div className="text-[11px] text-slate-500">Vidro</div>
+                                <div className="text-sm font-semibold text-slate-900 mt-0.5">
+                                  {item.glassTypeName}
+                                </div>
+                              </div>
+                            </div>
+
+                            {singleItemCommercial && (
+                              <div
+                                data-commercial-item-price="true"
+                                className="px-3.5 py-2.5 rounded-xl bg-white border border-cyan-200/80 flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <span className="text-xs font-medium text-slate-600">
+                                  Investimento deste item (à vista / Pix)
+                                </span>
+                                <div className="text-right">
+                                  <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                                    {formatCurrencyBRL(singleItemCommercial.totalPrice)}
+                                  </span>
+                                  {item.quantity > 1 && (
+                                    <span className="block text-[10px] font-mono text-slate-500 tabular-nums">
+                                      {formatCurrencyBRL(singleItemCommercial.unitPrice)} por unidade
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        )}
 
                         <div className="p-3.5 rounded-xl bg-cyan-50/80 border border-[#00A8E8]/30 flex items-start gap-2.5">
                           <ShieldCheck className="w-4 h-4 text-[#00A8E8] shrink-0 mt-0.5" />
@@ -1037,51 +1207,71 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                       </div>
                     </div>
 
-                    {curtainConfig && (
-                      <div className="md:col-span-12 p-4 sm:p-5 bg-slate-50/70 border-t border-cyan-100 space-y-3">
-                        {curtainSummary && (
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
-                            <span className="font-bold text-slate-900">
-                              Detalhamento dos Lados & Folhas:
-                            </span>
-                            {curtainSummary.sides.map((s) => {
-                              const est = formatEstimatedSheetDimensions(
-                                s.widthMeters,
-                                s.sheetCount,
-                                item.heightMeters
-                              );
-                              return (
-                                <span key={s.sideKey} className="font-mono">
-                                  {s.label}: {formatMeters(s.widthMeters)} ·{' '}
-                                  {s.sheetCount}{' '}
-                                  {s.sheetCount === 1 ? 'folha' : 'folhas'} (est.{' '}
-                                  {est.dimensionsText})
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <Cortina3DPreview
-                          config={curtainConfig}
-                          colorName={item.colorName}
-                          compact
-                        />
-                        {curtainNormRec && curtainNormRec.status !== 'unverified' && (
-                          <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                            {item.floorLevel !== null && item.floorLevel !== undefined && (
-                              <span className="text-[11px] text-slate-600 font-medium">
-                                Pavimento informado:{' '}
-                                <strong className="text-slate-800">
-                                  {formatFloorLevelLabel(item.floorLevel)}
-                                </strong>
-                              </span>
-                            )}
-                            <CurtainGlassAlertBadge
-                              audience="client"
-                              recommendation={curtainNormRec}
-                              compact
-                            />
-                          </div>
+                    {curtainUnits.length > 0 && (
+                      <div className="md:col-span-12 p-4 sm:p-5 bg-slate-50/70 border-t border-cyan-100 space-y-5">
+                        {curtainUnits.map(
+                          ({ unit, unitIndex, config, summary, normRec }) => (
+                            <div
+                              key={`curtain-${unit.id}`}
+                              className={
+                                curtainUnits.length > 1 && unitIndex > 0
+                                  ? 'pt-4 border-t border-slate-200 space-y-3'
+                                  : 'space-y-3'
+                              }
+                            >
+                              {curtainUnits.length > 1 && (
+                                <div className="text-xs font-bold text-[#0077A8]">
+                                  {unit.environmentLabel?.trim() ||
+                                    `Unidade ${String(unitIndex + 1).padStart(2, '0')}`}
+                                </div>
+                              )}
+                              {summary && (
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                                  <span className="font-bold text-slate-900">
+                                    Detalhamento dos Lados & Folhas:
+                                  </span>
+                                  {summary.sides.map((s) => {
+                                    const est = formatEstimatedSheetDimensions(
+                                      s.widthMeters,
+                                      s.sheetCount,
+                                      unit.heightMeters
+                                    );
+                                    return (
+                                      <span key={s.sideKey} className="font-mono">
+                                        {s.label}: {formatMeters(s.widthMeters)} ·{' '}
+                                        {s.sheetCount}{' '}
+                                        {s.sheetCount === 1 ? 'folha' : 'folhas'} (est.{' '}
+                                        {est.dimensionsText})
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              <Cortina3DPreview
+                                config={config}
+                                colorName={unit.colorName}
+                                compact
+                              />
+                              {normRec && normRec.status !== 'unverified' && (
+                                <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                                  {unit.floorLevel !== null &&
+                                    unit.floorLevel !== undefined && (
+                                      <span className="text-[11px] text-slate-600 font-medium">
+                                        Pavimento informado:{' '}
+                                        <strong className="text-slate-800">
+                                          {formatFloorLevelLabel(unit.floorLevel)}
+                                        </strong>
+                                      </span>
+                                    )}
+                                  <CurtainGlassAlertBadge
+                                    audience="client"
+                                    recommendation={normRec}
+                                    compact
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          )
                         )}
                       </div>
                     )}
@@ -1091,8 +1281,9 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
 
               return (
                 <article
-                  key={item.id}
+                  key={group.groupKey}
                   data-premium-card="false"
+                  data-grouped-card={isGroupedMulti ? 'true' : 'false'}
                   className="bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12 print-avoid-break"
                 >
                   <div className="md:col-span-4 flex flex-col">
@@ -1102,12 +1293,31 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                       isPremium={false}
                     />
                   </div>
-                  <div className="md:col-span-8 p-5 flex flex-col justify-between gap-3">
+                  <div className="md:col-span-8 p-5 flex flex-col justify-between gap-3 min-w-0">
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-3">
-                        <span className="text-xs font-medium text-slate-500">
-                          Item {String(idx + 1).padStart(2, '0')} · {item.category}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-medium text-slate-500">
+                            Item {String(idx + 1).padStart(2, '0')} · {item.category}
+                          </span>
+                          {!isGroupedMulti && item.environmentLabel?.trim() && (
+                            <span
+                              data-item-environment="true"
+                              className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700"
+                            >
+                              {item.environmentLabel.trim()}
+                            </span>
+                          )}
+                          {isGroupedMulti && (
+                            <span
+                              data-grouped-count-badge="true"
+                              className="px-2 py-0.5 rounded-md bg-cyan-50 border border-[#00A8E8]/35 text-[11px] font-semibold text-[#0077A8]"
+                            >
+                              {group.totalUnits}{' '}
+                              {group.totalUnits === 1 ? 'unidade' : 'unidades'} no projeto
+                            </span>
+                          )}
+                        </div>
                         {brandName && (
                           <BrandMark
                             name={brandName}
@@ -1117,38 +1327,132 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                         )}
                       </div>
 
-                      <h3 className="font-display text-lg font-bold text-slate-900">
-                        {item.productName}
-                      </h3>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-                        <div>
-                          <div className="text-[11px] text-slate-500">Medidas (L × A)</div>
-                          <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                            {formatMeters(item.widthMeters)} ×{' '}
-                            {formatMeters(item.heightMeters)}
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <h3 className="font-display text-lg font-bold text-slate-900">
+                          {item.productName}
+                        </h3>
+                        {isGroupedMulti && groupCommercialTotal !== null && (
+                          <div
+                            data-grouped-commercial-total="true"
+                            className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-left sm:text-right"
+                          >
+                            <span className="block text-[10px] font-semibold uppercase tracking-wide text-[#0077A8]">
+                              Subtotal ({group.totalUnits} unid.)
+                            </span>
+                            <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                              {formatCurrencyBRL(groupCommercialTotal)}
+                            </span>
                           </div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] text-slate-500">Quantidade</div>
-                          <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                            {item.quantity}{' '}
-                            {item.quantity === 1 ? 'unidade' : 'unidades'}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] text-slate-500">Acabamento</div>
-                          <div className="text-sm font-semibold text-slate-900">
-                            {item.colorName}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] text-slate-500">Vidro</div>
-                          <div className="text-sm font-semibold text-slate-900">
-                            {item.glassTypeName}
-                          </div>
-                        </div>
+                        )}
                       </div>
+
+                      {isGroupedMulti ? (
+                        <div
+                          data-grouped-units-list="true"
+                          className="space-y-2 pt-1"
+                        >
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                            Unidades & Medidas deste Produto ({group.items.length} ambientes)
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {group.items.map((unit, uIdx) => {
+                              const unitTitle =
+                                unit.environmentLabel?.trim() ||
+                                `Unidade ${String(uIdx + 1).padStart(2, '0')}`;
+                              const unitPriceInfo = commercialPrices
+                                ? commercialPrices[unit.id]
+                                : undefined;
+                              return (
+                                <div
+                                  key={unit.id}
+                                  data-grouped-unit-row="true"
+                                  className="p-3 rounded-xl bg-slate-50/80 border border-slate-200 space-y-1"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="text-[11px] font-mono font-bold text-[#0077A8] tabular-nums">
+                                        #{String(uIdx + 1).padStart(2, '0')}
+                                      </span>
+                                      <span className="text-xs font-bold text-slate-900 truncate">
+                                        {unitTitle}
+                                      </span>
+                                    </div>
+                                    {unitPriceInfo && (
+                                      <span
+                                        data-commercial-item-price="true"
+                                        className="font-mono text-xs font-bold text-slate-900 tabular-nums shrink-0"
+                                      >
+                                        {formatCurrencyBRL(unitPriceInfo.totalPrice)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                                      {formatMeters(unit.widthMeters)} ×{' '}
+                                      {formatMeters(unit.heightMeters)}
+                                    </span>
+                                    <span>· {unit.quantity} unid.</span>
+                                    <span>· {unit.colorName}</span>
+                                    <span>· {unit.glassTypeName}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                            <div>
+                              <div className="text-[11px] text-slate-500">Medidas (L × A)</div>
+                              <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                                {formatMeters(item.widthMeters)} ×{' '}
+                                {formatMeters(item.heightMeters)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-500">Quantidade</div>
+                              <div className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                                {item.quantity}{' '}
+                                {item.quantity === 1 ? 'unidade' : 'unidades'}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-500">Acabamento</div>
+                              <div className="text-sm font-semibold text-slate-900">
+                                {item.colorName}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-500">Vidro</div>
+                              <div className="text-sm font-semibold text-slate-900">
+                                {item.glassTypeName}
+                              </div>
+                            </div>
+                          </div>
+
+                          {singleItemCommercial && (
+                            <div
+                              data-commercial-item-price="true"
+                              className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <span className="text-xs font-medium text-slate-600">
+                                Investimento deste item (à vista / Pix)
+                              </span>
+                              <div className="text-right">
+                                <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                                  {formatCurrencyBRL(singleItemCommercial.totalPrice)}
+                                </span>
+                                {item.quantity > 1 && (
+                                  <span className="block text-[10px] font-mono text-slate-500 tabular-nums">
+                                    {formatCurrencyBRL(singleItemCommercial.unitPrice)} por unidade
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
 
                       {glassBrand && (
                         <div
@@ -1185,51 +1489,71 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                     </div>
                   </div>
 
-                  {curtainConfig && (
-                    <div className="md:col-span-12 p-4 sm:p-5 bg-slate-50/70 border-t border-slate-100 space-y-3">
-                      {curtainSummary && (
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
-                          <span className="font-bold text-slate-900">
-                            Detalhamento dos Lados & Folhas:
-                          </span>
-                          {curtainSummary.sides.map((s) => {
-                            const est = formatEstimatedSheetDimensions(
-                              s.widthMeters,
-                              s.sheetCount,
-                              item.heightMeters
-                            );
-                            return (
-                              <span key={s.sideKey} className="font-mono">
-                                {s.label}: {formatMeters(s.widthMeters)} ·{' '}
-                                {s.sheetCount}{' '}
-                                {s.sheetCount === 1 ? 'folha' : 'folhas'} (est.{' '}
-                                {est.dimensionsText})
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                      <Cortina3DPreview
-                        config={curtainConfig}
-                        colorName={item.colorName}
-                        compact
-                      />
-                      {curtainNormRec && curtainNormRec.status !== 'unverified' && (
-                        <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                          {item.floorLevel !== null && item.floorLevel !== undefined && (
-                            <span className="text-[11px] text-slate-600 font-medium">
-                              Pavimento informado:{' '}
-                              <strong className="text-slate-800">
-                                {formatFloorLevelLabel(item.floorLevel)}
-                              </strong>
-                            </span>
-                          )}
-                          <CurtainGlassAlertBadge
-                            audience="client"
-                            recommendation={curtainNormRec}
-                            compact
-                          />
-                        </div>
+                  {curtainUnits.length > 0 && (
+                    <div className="md:col-span-12 p-4 sm:p-5 bg-slate-50/70 border-t border-slate-100 space-y-5">
+                      {curtainUnits.map(
+                        ({ unit, unitIndex, config, summary, normRec }) => (
+                          <div
+                            key={`curtain-${unit.id}`}
+                            className={
+                              curtainUnits.length > 1 && unitIndex > 0
+                                ? 'pt-4 border-t border-slate-200 space-y-3'
+                                : 'space-y-3'
+                            }
+                          >
+                            {curtainUnits.length > 1 && (
+                              <div className="text-xs font-bold text-[#0077A8]">
+                                {unit.environmentLabel?.trim() ||
+                                  `Unidade ${String(unitIndex + 1).padStart(2, '0')}`}
+                              </div>
+                            )}
+                            {summary && (
+                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                                <span className="font-bold text-slate-900">
+                                  Detalhamento dos Lados & Folhas:
+                                </span>
+                                {summary.sides.map((s) => {
+                                  const est = formatEstimatedSheetDimensions(
+                                    s.widthMeters,
+                                    s.sheetCount,
+                                    unit.heightMeters
+                                  );
+                                  return (
+                                    <span key={s.sideKey} className="font-mono">
+                                      {s.label}: {formatMeters(s.widthMeters)} ·{' '}
+                                      {s.sheetCount}{' '}
+                                      {s.sheetCount === 1 ? 'folha' : 'folhas'} (est.{' '}
+                                      {est.dimensionsText})
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            <Cortina3DPreview
+                              config={config}
+                              colorName={unit.colorName}
+                              compact
+                            />
+                            {normRec && normRec.status !== 'unverified' && (
+                              <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                                {unit.floorLevel !== null &&
+                                  unit.floorLevel !== undefined && (
+                                    <span className="text-[11px] text-slate-600 font-medium">
+                                      Pavimento informado:{' '}
+                                      <strong className="text-slate-800">
+                                        {formatFloorLevelLabel(unit.floorLevel)}
+                                      </strong>
+                                    </span>
+                                  )}
+                                <CurtainGlassAlertBadge
+                                  audience="client"
+                                  recommendation={normRec}
+                                  compact
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )
                       )}
                     </div>
                   )}

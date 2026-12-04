@@ -12,6 +12,7 @@ import {
   Loader2,
   Check,
   X,
+  UserPlus,
 } from 'lucide-react';
 import type { ClientRecord, Quote } from '../types/forza';
 import {
@@ -22,6 +23,7 @@ import {
   validateCpfOrCnpj,
 } from '../utils/calculations';
 import { lookupAddressByCep } from '../utils/viacep';
+import { buildClientRegistrationUrl } from '../utils/whatsapp';
 import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
 
@@ -56,6 +58,7 @@ export const ClientsManager: React.FC<ClientsManagerProps> = ({
   const [cepFeedback, setCepFeedback] = useState('');
   const [formError, setFormError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
+  const [copiedRegistrationLink, setCopiedRegistrationLink] = useState(false);
   const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
     useActionFeedback(950);
   const {
@@ -216,15 +219,51 @@ export const ClientsManager: React.FC<ClientsManagerProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          data-new-client-btn="true"
-          onClick={handleOpenNew}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold cursor-pointer whitespace-nowrap self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Novo Cliente</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            data-copy-registration-link="true"
+            onClick={async () => {
+              const url = buildClientRegistrationUrl();
+              triggerHapticFeedback('confirm');
+              triggerVisualFeedback('copy-reg-client-tab');
+              setCopiedRegistrationLink(true);
+              setTimeout(() => setCopiedRegistrationLink(false), 2500);
+              try {
+                await navigator.clipboard?.writeText(url);
+              } catch {
+                // ignore clipboard errors
+              }
+            }}
+            className={`inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
+              copiedRegistrationLink || activeFeedbackKey === 'copy-reg-client-tab'
+                ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                : 'bg-white border-slate-200 hover:border-[#00A8E8] text-slate-700 transition-colors'
+            }`}
+          >
+            {copiedRegistrationLink || activeFeedbackKey === 'copy-reg-client-tab' ? (
+              <>
+                <Check className="w-4 h-4" />
+                <span>Link de Cadastro Copiado!</span>
+              </>
+            ) : (
+              <>
+                <UserPlus className="w-4 h-4 text-[#00A8E8]" />
+                <span>Link de Cadastro (Cliente)</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-new-client-btn="true"
+            onClick={handleOpenNew}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Novo Cliente</span>
+          </button>
+        </div>
       </div>
 
       {savedNotice && (

@@ -2,6 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type HapticKind = 'confirm' | 'danger' | 'light';
 
+let globalHapticsEnabled = true;
+
+export function setHapticsEnabled(enabled: boolean): void {
+  globalHapticsEnabled = enabled;
+}
+
+export function isHapticsEnabled(): boolean {
+  return globalHapticsEnabled;
+}
+
 /**
  * Dispara vibração física em aparelhos compatíveis (ex.: Android Chrome).
  * Em dispositivos/navegadores sem suporte (ex.: iOS Safari ou desktop), falha silenciosamente,
@@ -9,6 +19,7 @@ export type HapticKind = 'confirm' | 'danger' | 'light';
  */
 export function triggerHapticFeedback(kind: HapticKind = 'confirm'): void {
   try {
+    if (!globalHapticsEnabled) return;
     if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') {
       return;
     }
