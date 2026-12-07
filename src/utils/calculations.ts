@@ -5,6 +5,7 @@ import {
   type ClientRecord,
   type CurtainSegment,
   type CurtainShape,
+  type DoorSpec,
   type FinishColor,
   type GlassCurtainConfig,
   type GlassCurtainLateralSide,
@@ -779,6 +780,8 @@ export function calculateItemFinancials(item: {
   sheetCount?: number;
   quantity: number;
   glassPricePerM2: number;
+  manualGlassCost?: number | null;
+  noGlass?: boolean;
   manualKitCost?: number | null;
   extraMaterialCost: number;
   manualTotalCost?: number | null;
@@ -794,17 +797,38 @@ export function calculateItemFinancials(item: {
   totalItemCost: number;
   isManualOverride: boolean;
   isManualKitOverride: boolean;
+  isManualGlassOverride: boolean;
   glassMetrics: TemperedGlassMetrics;
 } {
-  const glassMetrics = calculateTemperedGlassMetrics({
+  const hasManualGlass =
+    item.manualGlassCost !== null &&
+    item.manualGlassCost !== undefined &&
+    Number.isFinite(item.manualGlassCost) &&
+    item.manualGlassCost >= 0;
+
+  const rawGlassMetrics = calculateTemperedGlassMetrics({
     widthMeters: item.widthMeters,
     heightMeters: item.heightMeters,
     sheetCount: item.sheetCount,
     quantity: item.quantity,
-    glassPricePerM2: item.glassPricePerM2,
+    glassPricePerM2: item.noGlass || hasManualGlass ? 0 : item.glassPricePerM2,
     glassCurtainConfig: item.glassCurtainConfig,
   });
-  const qty = glassMetrics.quantity;
+  const qty = rawGlassMetrics.quantity;
+  const effectiveGlassCost = item.noGlass
+    ? 0
+    : hasManualGlass
+    ? roundCurrency(Number(item.manualGlassCost) * qty)
+    : rawGlassMetrics.glassCost;
+  const glassMetrics: TemperedGlassMetrics =
+    item.noGlass || hasManualGlass
+      ? {
+          ...rawGlassMetrics,
+          totalBilledAreaM2: 0,
+          glassCost: effectiveGlassCost,
+        }
+      : rawGlassMetrics;
+
   const hasManualKit =
     item.manualKitCost !== null &&
     item.manualKitCost !== undefined &&
@@ -834,6 +858,7 @@ export function calculateItemFinancials(item: {
         totalItemCost: manualTotal,
         isManualOverride: true,
         isManualKitOverride: hasManualKit,
+        isManualGlassOverride: hasManualGlass,
         glassMetrics,
       };
     }
@@ -845,6 +870,7 @@ export function calculateItemFinancials(item: {
       totalItemCost: manualTotal,
       isManualOverride: true,
       isManualKitOverride: hasManualKit,
+      isManualGlassOverride: hasManualGlass,
       glassMetrics,
     };
   }
@@ -857,6 +883,7 @@ export function calculateItemFinancials(item: {
     totalItemCost: roundCurrency(glassMetrics.glassCost + baseKitCost),
     isManualOverride: false,
     isManualKitOverride: hasManualKit,
+    isManualGlassOverride: hasManualGlass,
     glassMetrics,
   };
 }
@@ -1872,5 +1899,46 @@ export function groupProposalItems(
 
   return groups;
 }
+
+export function formatDoorSpecSummary(doorSpec?: DoorSpec | null): string {
+  if (!doorSpec) return '';
+  const materialLabel =
+    doorSpec.material === 'aluminio' ? 'Porta de Alumínio' : 'Porta de Vidro';
+  const openingLabel =
+    doorSpec.material === 'aluminio'
+      ? doorSpec.openingSystem === 'dobradicas'
+        ? 'Com Dobradiças'
+        : 'Deslizante'
+      : doorSpec.openingSystem === 'dobradicas'
+      ? 'Em Alumínio (Dobradiças)'
+      : 'Deslizante';
+  const detailSuffix =
+    doorSpec.material === 'aluminio' && doorSpec.hasGlassDetail
+      ? ' · c/ Detalhe em Vidro'
+      : '';
+  return `${materialLabel} · ${openingLabel}${detailSuffix}`;
+}
+
+export function isItemWithoutGlass(
+  item: Pick<
+    QuoteItem,
+    'glassTypeId' | 'glassTypeName' | 'glassPricePerM2' | 'manualGlassCost' | 'doorSpec'
+  >
+): boolean {
+  if (item.doorSpec?.hasGlassDetail) return false;
+  if (
+    item.manualGlassCost !== null &&
+    item.manualGlassCost !== undefined &&
+    item.manualGlassCost > 0
+  ) {
+    return false;
+  }
+  const normalized = (item.glassTypeName || '').trim().toLowerCase();
+  return (
+    normalized === 'sem vidro' ||
+    (!item.glassTypeId && (item.glassPricePerM2 ?? 0) <= 0)
+  );
+}
+
 
 

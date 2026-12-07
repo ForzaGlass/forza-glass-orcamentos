@@ -15,6 +15,7 @@ import {
   evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
   formatCep,
+  formatDoorSpecSummary,
   formatEstimatedSheetDimensions,
   formatFloorLevelLabel,
   formatKitVarasLabel,
@@ -22,6 +23,7 @@ import {
   generateApprovalProtocolCode,
   getNextExecutionStage,
   groupProposalItems,
+  isItemWithoutGlass,
   isPremiumPartnerBrand,
   isValidCep,
   mergeEssentialFinishColors,
@@ -1506,6 +1508,101 @@ test('WhatsApp Business routing targets com.whatsapp.w4b on Android, whatsapp-sm
   const teamNotifyUrl = buildClientRegistrationTeamNotifyUrl(dummyQuote, settings);
   assert.ok(teamNotifyUrl.startsWith('https://wa.me/5521997139312?text='));
 });
+
+test('noGlass zeroes glass cost and billed area while manualGlassCost supports fixed glass detail on aluminum doors', () => {
+  const zeroBarPlan = calculateBarCutPlan({
+    widthMeters: 0.9,
+    allow3m: false,
+    cost3m: 0,
+    allow6m: false,
+    cost6m: 0,
+  });
+
+  const aluminumDoorNoGlass = calculateItemFinancials({
+    widthMeters: 0.9,
+    heightMeters: 2.1,
+    sheetCount: 1,
+    quantity: 1,
+    glassPricePerM2: 280,
+    noGlass: true,
+    manualKitCost: 850,
+    extraMaterialCost: 120,
+    cutPlan: zeroBarPlan,
+  });
+  assert.equal(aluminumDoorNoGlass.glassCost, 0);
+  assert.equal(aluminumDoorNoGlass.glassMetrics.totalBilledAreaM2, 0);
+  assert.equal(aluminumDoorNoGlass.kitCost, 970);
+  assert.equal(aluminumDoorNoGlass.totalItemCost, 970);
+  assert.equal(aluminumDoorNoGlass.isManualKitOverride, true);
+  assert.equal(aluminumDoorNoGlass.isManualGlassOverride, false);
+
+  const aluminumDoorWithGlassDetail = calculateItemFinancials({
+    widthMeters: 0.9,
+    heightMeters: 2.1,
+    sheetCount: 1,
+    quantity: 2,
+    glassPricePerM2: 280,
+    manualGlassCost: 180,
+    noGlass: false,
+    manualKitCost: 900,
+    extraMaterialCost: 150,
+    cutPlan: zeroBarPlan,
+  });
+  assert.equal(aluminumDoorWithGlassDetail.glassCost, 360);
+  assert.equal(aluminumDoorWithGlassDetail.glassMetrics.totalBilledAreaM2, 0);
+  assert.equal(aluminumDoorWithGlassDetail.kitCost, 2100);
+  assert.equal(aluminumDoorWithGlassDetail.totalItemCost, 2460);
+  assert.equal(aluminumDoorWithGlassDetail.isManualGlassOverride, true);
+});
+
+test('formatDoorSpecSummary and isItemWithoutGlass handle aluminum and glass door variants', () => {
+  assert.equal(
+    formatDoorSpecSummary({ material: 'aluminio', openingSystem: 'dobradicas' }),
+    'Porta de Alumínio · Com Dobradiças'
+  );
+  assert.equal(
+    formatDoorSpecSummary({
+      material: 'aluminio',
+      openingSystem: 'deslizante',
+      hasGlassDetail: true,
+      glassDetailCost: 180,
+    }),
+    'Porta de Alumínio · Deslizante · c/ Detalhe em Vidro'
+  );
+  assert.equal(
+    formatDoorSpecSummary({ material: 'vidro', openingSystem: 'dobradicas' }),
+    'Porta de Vidro · Em Alumínio (Dobradiças)'
+  );
+  assert.equal(
+    formatDoorSpecSummary({ material: 'vidro', openingSystem: 'deslizante' }),
+    'Porta de Vidro · Deslizante'
+  );
+
+  assert.equal(
+    isItemWithoutGlass({
+      glassTypeId: null,
+      glassTypeName: 'Sem vidro',
+      glassPricePerM2: 0,
+    }),
+    true
+  );
+  assert.equal(
+    isItemWithoutGlass({
+      glassTypeId: null,
+      glassTypeName: 'Detalhe em Vidro',
+      glassPricePerM2: 0,
+      manualGlassCost: 180,
+      doorSpec: {
+        material: 'aluminio',
+        openingSystem: 'dobradicas',
+        hasGlassDetail: true,
+        glassDetailCost: 180,
+      },
+    }),
+    false
+  );
+});
+
 
 
 

@@ -194,6 +194,16 @@ export interface GlassCurtainConfig {
   heightMeters: number;
 }
 
+export type DoorMaterialType = 'aluminio' | 'vidro';
+export type DoorOpeningSystem = 'dobradicas' | 'deslizante';
+
+export interface DoorSpec {
+  material: DoorMaterialType;
+  openingSystem: DoorOpeningSystem;
+  hasGlassDetail?: boolean;
+  glassDetailCost?: number;
+}
+
 export interface QuoteItem {
   id: string;
   isCustom: boolean;
@@ -212,6 +222,8 @@ export interface QuoteItem {
   glassTypeName: string;
   glassThicknessMm?: number | null;
   glassPricePerM2: number;
+  manualGlassCost?: number | null; // optional fixed R$ cost for glass detail (e.g. aluminum door visor)
+  doorSpec?: DoorSpec | null;
   floorLevel?: number | null;
   glassBrandId?: string | null;
   glassBrandName?: string;
@@ -232,7 +244,7 @@ export interface QuoteItem {
   cost3m: number;
   allow6m: boolean;
   cost6m: number;
-  manualKitCost?: number | null; // optional per-item kit price override when catalog product has no kit cost
+  manualKitCost?: number | null; // optional per-item kit / total aluminum price override
   extraMaterialCost: number; // optional manual accessory/kit override
   manualTotalCost?: number | null;
   laborCost?: number; // optional individual own labor cost for this item

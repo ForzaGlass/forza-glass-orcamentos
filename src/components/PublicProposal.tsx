@@ -37,12 +37,14 @@ import {
   evaluateCurtainGlassRecommendation,
   formatCpfCnpj,
   formatCurrencyBRL,
+  formatDoorSpecSummary,
   formatEstimatedSheetDimensions,
   formatFloorLevelLabel,
   formatMeters,
   formatWarrantyDuration,
   generateApprovalProtocolCode,
   groupProposalItems,
+  isItemWithoutGlass,
   isPremiumPartnerBrand,
   parseTechnicalBullets,
   resolveApprovalTimelineSteps,
@@ -1072,10 +1074,22 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                                         {formatMeters(unit.widthMeters)} ×{' '}
                                         {formatMeters(unit.heightMeters)}
                                       </span>
+                                      {unit.doorSpec && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-semibold text-[#0077A8]">
+                                            {formatDoorSpecSummary(unit.doorSpec)}
+                                          </span>
+                                        </>
+                                      )}
                                       <span aria-hidden="true">·</span>
                                       <span>{unit.colorName}</span>
                                       <span aria-hidden="true">·</span>
-                                      <span>{unit.glassTypeName}</span>
+                                      <span>
+                                        {isItemWithoutGlass(unit)
+                                          ? 'Sem vidro'
+                                          : unit.glassTypeName}
+                                      </span>
                                       {unit.floorLevel !== null &&
                                         unit.floorLevel !== undefined && (
                                           <>
@@ -1092,6 +1106,19 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                         ) : (
                           <>
                             <div className="grid grid-cols-2 gap-2.5">
+                              {item.doorSpec && (
+                                <div
+                                  data-proposal-door-spec="true"
+                                  className="col-span-2 bg-cyan-50/75 border border-[#00A8E8]/35 rounded-xl p-2.5"
+                                >
+                                  <div className="text-[11px] font-medium text-[#0077A8]">
+                                    Especificação da Porta
+                                  </div>
+                                  <div className="text-sm font-semibold text-slate-900 mt-0.5">
+                                    {formatDoorSpecSummary(item.doorSpec)}
+                                  </div>
+                                </div>
+                              )}
                               <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
                                 <div className="text-[11px] text-slate-500">
                                   Medidas (L × A)
@@ -1117,7 +1144,9 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                               <div className="bg-white/90 border border-slate-200/80 rounded-xl p-2.5">
                                 <div className="text-[11px] text-slate-500">Vidro</div>
                                 <div className="text-sm font-semibold text-slate-900 mt-0.5">
-                                  {item.glassTypeName}
+                                  {isItemWithoutGlass(item)
+                                    ? 'Sem vidro'
+                                    : item.glassTypeName}
                                 </div>
                               </div>
                             </div>
@@ -1391,9 +1420,19 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                                       {formatMeters(unit.widthMeters)} ×{' '}
                                       {formatMeters(unit.heightMeters)}
                                     </span>
+                                    {unit.doorSpec && (
+                                      <span className="font-semibold text-[#0077A8]">
+                                        · {formatDoorSpecSummary(unit.doorSpec)}
+                                      </span>
+                                    )}
                                     <span>· {unit.quantity} unid.</span>
                                     <span>· {unit.colorName}</span>
-                                    <span>· {unit.glassTypeName}</span>
+                                    <span>
+                                      ·{' '}
+                                      {isItemWithoutGlass(unit)
+                                        ? 'Sem vidro'
+                                        : unit.glassTypeName}
+                                    </span>
                                   </div>
                                 </div>
                               );
@@ -1402,6 +1441,20 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                         </div>
                       ) : (
                         <>
+                          {item.doorSpec && (
+                            <div
+                              data-proposal-door-spec="true"
+                              className="px-3 py-2 rounded-xl bg-cyan-50/70 border border-[#00A8E8]/30 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <span className="text-[11px] font-medium text-[#0077A8]">
+                                Especificação da Porta
+                              </span>
+                              <span className="text-xs font-semibold text-slate-900">
+                                {formatDoorSpecSummary(item.doorSpec)}
+                              </span>
+                            </div>
+                          )}
+
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
                             <div>
                               <div className="text-[11px] text-slate-500">Medidas (L × A)</div>
@@ -1426,7 +1479,9 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                             <div>
                               <div className="text-[11px] text-slate-500">Vidro</div>
                               <div className="text-sm font-semibold text-slate-900">
-                                {item.glassTypeName}
+                                {isItemWithoutGlass(item)
+                                  ? 'Sem vidro'
+                                  : item.glassTypeName}
                               </div>
                             </div>
                           </div>
@@ -1454,7 +1509,7 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                         </>
                       )}
 
-                      {glassBrand && (
+                      {!isItemWithoutGlass(item) && glassBrand && (
                         <div
                           data-glass-brand-block="true"
                           className="p-3 rounded-xl bg-cyan-50/60 border border-[#00A8E8]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"

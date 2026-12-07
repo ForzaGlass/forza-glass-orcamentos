@@ -173,12 +173,32 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
 
   quote.items.forEach((item, idx) => {
     const sheetLabel = item.sheetCount && item.sheetCount > 1 ? ` · ${item.sheetCount} folhas` : '';
-    const m2Label = item.billedAreaM2 ? ` (${item.billedAreaM2.toFixed(2).replace('.', ',')} m² cobrados)` : '';
+    const m2Label =
+      item.billedAreaM2 && item.billedAreaM2 > 0
+        ? ` (${item.billedAreaM2.toFixed(2).replace('.', ',')} m² cobrados)`
+        : '';
     lines.push(
       `${idx + 1}. *${item.productName}* (${item.quantity}x) — ${formatMeters(
         item.widthMeters
       )} x ${formatMeters(item.heightMeters)}${sheetLabel}`
     );
+    if (item.doorSpec) {
+      const matLabel =
+        item.doorSpec.material === 'aluminio' ? 'Porta de Alumínio' : 'Porta de Vidro';
+      const openLabel =
+        item.doorSpec.material === 'aluminio'
+          ? item.doorSpec.openingSystem === 'dobradicas'
+            ? 'Com Dobradiças'
+            : 'Deslizante'
+          : item.doorSpec.openingSystem === 'dobradicas'
+          ? 'Em Alumínio (Dobradiças)'
+          : 'Deslizante';
+      lines.push(
+        `   Porta: ${matLabel} · ${openLabel}${
+          item.doorSpec.hasGlassDetail ? ' (com detalhe em vidro)' : ''
+        }`
+      );
+    }
     if (item.glassCurtainConfig) {
       const curtainSides = resolveGlassCurtainSummary(item.glassCurtainConfig)
         .sides.map((s) => `${s.label}: ${formatMeters(s.widthMeters)} (${s.sheetCount} fls)`)
@@ -227,12 +247,16 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
         : '';
     const kitManualTag =
       item.manualKitCost !== null && item.manualKitCost !== undefined
-        ? ' (manual)'
+        ? ' (total alumínio/kit manual)'
+        : '';
+    const glassTag =
+      item.manualGlassCost !== null && item.manualGlassCost !== undefined
+        ? ' (detalhe vidro)'
         : '';
     lines.push(
-      `   Custo Vidro: ${formatCurrencyBRL(
+      `   Custo Vidro${glassTag}: ${formatCurrencyBRL(
         item.glassCost
-      )} | Custo Kit/Barras${kitManualTag}: ${formatCurrencyBRL(
+      )} | Custo Kit/Alumínio${kitManualTag}: ${formatCurrencyBRL(
         item.kitCost ?? item.cutPlan.newBarsCost * Math.max(1, item.quantity)
       )}${itemLaborPart}`
     );
