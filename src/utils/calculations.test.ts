@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  STANDARD_ACCESSORY_OPTIONS,
   buildCurtainSegmentsFromConfig,
   buildGlassCurtainConfigFromItem,
   buildGlassCurtainConfigFromShapeSegments,
+  calculateAccessoriesTotal,
   calculateBarCutPlan,
   calculateItemFinancials,
   calculatePaymentTermsSummary,
+  calculateQuoteAccessoriesTotal,
   calculateQuoteFinancials,
   calculateReverseDiscount,
   calculateTemperedGlassMetrics,
@@ -14,6 +17,7 @@ import {
   computeGlassCurtainOpenCounts,
   evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
+  formatAccessoriesSummaryText,
   formatCep,
   formatDoorSpecSummary,
   formatEstimatedSheetDimensions,
@@ -1743,4 +1747,162 @@ test('normalizeQuoteItemPhotos deduplicates, promotes slot 1 when main is empty,
   assert.equal(gallery[1].label, 'Detalhe Técnico 1');
   assert.equal(gallery[2].label, 'Detalhe Técnico 2');
 });
+
+test('accessory helpers calculate itemized totals, support legacy extraMaterialCost, feed real net profit, and stay strictly internal', async () => {
+  assert.ok(STANDARD_ACCESSORY_OPTIONS.includes('Puxador'));
+  assert.ok(STANDARD_ACCESSORY_OPTIONS.includes('Fechadura'));
+  assert.ok(STANDARD_ACCESSORY_OPTIONS.includes('Dobradiças'));
+  assert.ok(STANDARD_ACCESSORY_OPTIONS.includes('Parafuso / Buchas'));
+
+  const accessories = [
+    { id: 'a1', name: 'Puxador', cost: 180 },
+    { id: 'a2', name: 'Fechadura', cost: 120 },
+    { id: 'a3', name: 'Dobradiças', cost: 90.5 },
+    { id: 'a4', name: 'Parafuso / Buchas', cost: 24.5 },
+  ];
+  const unitAcc = calculateAccessoriesTotal(accessories, 0);
+  assert.equal(unitAcc, 415);
+
+  // Legacy fallback when accessoryItems is empty/undefined
+  assert.equal(calculateAccessoriesTotal([], 250), 250);
+  assert.equal(calculateAccessoriesTotal(undefined, 99.9), 99.9);
+
+  const summary = formatAccessoriesSummaryText(accessories).replace(/\u00a0/g, ' ');
+  assert.ok(summary.includes('Puxador (R$ 180,00)'));
+  assert.ok(summary.includes('Fechadura (R$ 120,00)'));
+  assert.ok(summary.includes('Dobradiças (R$ 90,50)'));
+  assert.ok(summary.includes('Parafuso / Buchas (R$ 24,50)'));
+
+  const cutPlan = calculateBarCutPlan({
+    widthMeters: 0.9,
+    allow3m: false,
+    cost3m: 0,
+    allow6m: false,
+    cost6m: 0,
+  });
+
+  const fin = calculateItemFinancials({
+    widthMeters: 0.9,
+    heightMeters: 2.1,
+    sheetCount: 1,
+    quantity: 2,
+    glassPricePerM2: 0,
+    noGlass: true,
+    manualKitCost: 800,
+    extraMaterialCost: unitAcc,
+    cutPlan,
+  });
+  // 2 doors * (800 aluminum + 415 accessories) = 2430
+  assert.equal(fin.kitCost, 2430);
+  assert.equal(fin.totalItemCost, 2430);
+
+  const quoteAccTotal = calculateQuoteAccessoriesTotal([
+    { accessoryItems: accessories, extraMaterialCost: unitAcc, quantity: 2 },
+    { accessoryItems: undefined, extraMaterialCost: 50, quantity: 1 },
+  ]);
+  assert.equal(quoteAccTotal, 880);
+
+  const sampleItem = {
+    id: 'i1',
+    isCustom: true,
+    productId: null,
+    productName: 'Porta de Alumínio',
+    category: 'Porta' as const,
+    brandId: null,
+    brandName: 'Forza',
+    brandLogoUrl: '',
+    brandCertificationSeal: '',
+    photoUrl: '',
+    technicalDifferentials: '',
+    colorName: 'Preto Fosco',
+    glassTypeId: null,
+    glassTypeName: 'Sem vidro',
+    glassThicknessMm: null,
+    glassPricePerM2: 0,
+    widthMeters: 0.9,
+    heightMeters: 2.1,
+    quantity: 2,
+    allow3m: false,
+    cost3m: 0,
+    allow6m: false,
+    cost6m: 0,
+    manualKitCost: 800,
+    extraMaterialCost: unitAcc,
+    accessoryItems: accessories,
+    reusedLeftoverId: null,
+    cutPlan,
+    glassCost: fin.glassCost,
+    kitCost: fin.kitCost,
+    totalItemCost: fin.totalItemCost,
+  };
+
+  const quoteFin = calculateQuoteFinancials({
+    items: [sampleItem],
+    laborInstallationCost: 0,
+    profitMode: 'fixed',
+    profitMarginPercent: 0,
+    profitFixedValue: 1000,
+    infinitePayRates: defaultRates,
+  });
+
+  assert.equal(quoteFin.internalCosts.kitTotalCost, 2430);
+  assert.equal(quoteFin.internalCosts.totalInternalCost, 2430);
+  assert.equal(quoteFin.pricing.netProfitAtCashPrice, 1000);
+
+  const { buildInternalSummaryText, buildClientProposalMessage } = await import(
+    './whatsapp.ts'
+  );
+  const settings = {
+    companyName: 'Forza Glass',
+    slogan: 'Seu Projeto, Nossa Missão',
+    logoUrl: '',
+    accessPin: '1234',
+    whatsappTeam: '021 997139312',
+    instagramUrl: '',
+    defaultValidityDays: 10,
+    institutionalStory: '',
+    artCost: 103,
+    helperDailyRate: 180,
+    fuelCost: 80,
+    insumosPercent: 5,
+    infinitePayRates: defaultRates,
+  } as ForzaSettings;
+
+  const mockQuote = {
+    id: 'q-acc',
+    publicToken: 'fg-acc-1',
+    quoteNumber: 'FG-2026-900',
+    status: 'Orçamento Enviado' as const,
+    clientName: 'Marcos Silva',
+    clientDocument: '',
+    clientPhone: '21999998888',
+    clientZipCode: '22000-000',
+    clientAddress: 'Rua Teste, 10',
+    visitDatetime: '2026-12-10T10:00',
+    validityDays: 10,
+    validUntil: '2026-12-20',
+    notes: '',
+    items: [sampleItem],
+    internalCosts: quoteFin.internalCosts,
+    pricing: quoteFin.pricing,
+    stockCommitted: false,
+    approvedAt: null,
+    createdAt: '2026-12-07T00:00:00.000Z',
+    updatedAt: '2026-12-07T00:00:00.000Z',
+  };
+
+  const internalText = buildInternalSummaryText(mockQuote, settings).replace(
+    /\u00a0/g,
+    ' '
+  );
+  assert.ok(internalText.includes('Acessórios (R$ 415,00/un.):'));
+  assert.ok(internalText.includes('Puxador (R$ 180,00)'));
+  assert.ok(internalText.includes('Fechadura (R$ 120,00)'));
+
+  const clientMsg = buildClientProposalMessage(mockQuote, settings);
+  assert.equal(clientMsg.includes('Puxador'), false);
+  assert.equal(clientMsg.includes('Fechadura'), false);
+  assert.equal(clientMsg.includes('415,00'), false);
+});
+
 

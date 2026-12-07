@@ -219,6 +219,12 @@ export interface ClientFeedback {
   readByAdmin?: boolean;
 }
 
+export interface AccessoryCostItem {
+  id: string;
+  name: string;
+  cost: number;
+}
+
 export interface QuoteItem {
   id: string;
   isCustom: boolean;
@@ -261,6 +267,7 @@ export interface QuoteItem {
   cost6m: number;
   manualKitCost?: number | null; // optional per-item kit / total aluminum price override
   extraMaterialCost: number; // optional manual accessory/kit override
+  accessoryItems?: AccessoryCostItem[]; // internal per-accessory cost breakdown
   manualTotalCost?: number | null;
   laborCost?: number; // optional individual own labor cost for this item
   outsourcedLaborCost?: number; // optional third-party installer cost for this item

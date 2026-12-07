@@ -1,6 +1,8 @@
 import type { ClientFeedback, ForzaSettings, Quote } from '../types/forza';
 import {
+  calculateAccessoriesTotal,
   evaluateCurtainGlassRecommendation,
+  formatAccessoriesSummaryText,
   formatCurrencyBRL,
   formatFloorLevelLabel,
   formatMeters,
@@ -266,6 +268,18 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
         item.kitCost ?? item.cutPlan.newBarsCost * Math.max(1, item.quantity)
       )}${itemLaborPart}`
     );
+    if (item.accessoryItems && item.accessoryItems.length > 0) {
+      const unitAccTotal = calculateAccessoriesTotal(
+        item.accessoryItems,
+        item.extraMaterialCost
+      );
+      const accSummary = formatAccessoriesSummaryText(item.accessoryItems);
+      if (accSummary) {
+        lines.push(
+          `   Acessórios (${formatCurrencyBRL(unitAccTotal)}/un.): ${accSummary}`
+        );
+      }
+    }
   });
 
   const c = quote.internalCosts;

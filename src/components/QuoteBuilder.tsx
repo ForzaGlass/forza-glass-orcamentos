@@ -29,11 +29,13 @@ import {
   Camera,
   UserPlus,
   Upload,
+  Wrench,
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
   PROJECT_EXECUTION_STAGES,
   QUOTE_STATUSES,
+  type AccessoryCostItem,
   type CatalogProduct,
   type ClientRecord,
   type DepositMode,
@@ -61,15 +63,19 @@ import {
   type WarrantyUnit,
 } from '../types/forza';
 import {
+  STANDARD_ACCESSORY_OPTIONS,
   buildCurtainSegmentsFromConfig,
   buildGlassCurtainConfigFromItem,
+  calculateAccessoriesTotal,
   calculateBarCutPlan,
   calculateItemFinancials,
+  calculateQuoteAccessoriesTotal,
   calculateQuoteFinancials,
   calculateReverseDiscount,
   calculateTemperedGlassMetrics,
   evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
+  formatAccessoriesSummaryText,
   formatAreaM2,
   formatCep,
   formatCpfCnpj,
@@ -222,7 +228,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [customCost3m, setCustomCost3m] = useState('220');
   const [customAllow6m, setCustomAllow6m] = useState(true);
   const [customCost6m, setCustomCost6m] = useState('410');
-  const [customExtraCost, setCustomExtraCost] = useState('0');
+  const [draftAccessories, setDraftAccessories] = useState<
+    { id: string; name: string; costInput: string }[]
+  >([]);
+  const [customAccessoryNameInput, setCustomAccessoryNameInput] = useState('');
   const [manualKitCostInput, setManualKitCostInput] = useState('');
   const [itemLaborCostInput, setItemLaborCostInput] = useState('');
   const [itemOutsourcedLaborCostInput, setItemOutsourcedLaborCostInput] = useState('');
@@ -331,6 +340,64 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     } finally {
       setUploadingItemPhotoKey(null);
     }
+  };
+
+  const toggleStandardAccessory = (name: string) => {
+    triggerHapticFeedback('light');
+    setDraftAccessories((prev) => {
+      const existingIndex = prev.findIndex(
+        (entry) => entry.name.trim().toLowerCase() === name.toLowerCase()
+      );
+      if (existingIndex >= 0) {
+        return prev.filter((_, idx) => idx !== existingIndex);
+      }
+      return [
+        ...prev,
+        {
+          id: `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          costInput: '',
+        },
+      ];
+    });
+  };
+
+  const addCustomAccessory = () => {
+    const trimmed = customAccessoryNameInput.trim();
+    if (!trimmed) return;
+    triggerHapticFeedback('confirm');
+    setDraftAccessories((prev) => {
+      if (
+        prev.some(
+          (entry) => entry.name.trim().toLowerCase() === trimmed.toLowerCase()
+        )
+      ) {
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          id: `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: trimmed,
+          costInput: '',
+        },
+      ];
+    });
+    setCustomAccessoryNameInput('');
+  };
+
+  const updateAccessoryCost = (id: string, rawValue: string) => {
+    const sanitized = rawValue.replace(/[^0-9.,]/g, '');
+    setDraftAccessories((prev) =>
+      prev.map((entry) =>
+        entry.id === id ? { ...entry, costInput: sanitized } : entry
+      )
+    );
+  };
+
+  const removeAccessory = (id: string) => {
+    triggerHapticFeedback('light');
+    setDraftAccessories((prev) => prev.filter((entry) => entry.id !== id));
   };
 
   const itemEditorRef = useRef<HTMLElement | null>(null);
@@ -650,7 +717,14 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       Boolean(prod) &&
       (!prod?.allow3m || (prod?.cost3m ?? 0) <= 0) &&
       (!prod?.allow6m || (prod?.cost6m ?? 0) <= 0);
-    const extraCost = parseDecimalInput(customExtraCost);
+    const accessoryItems: AccessoryCostItem[] = draftAccessories
+      .map((entry) => ({
+        id: entry.id,
+        name: entry.name.trim(),
+        cost: roundCurrency(Math.max(0, parseDecimalInput(entry.costInput))),
+      }))
+      .filter((entry) => entry.name.length > 0);
+    const extraCost = calculateAccessoriesTotal(accessoryItems, 0);
     const itemLaborCost = parseDecimalInput(itemLaborCostInput);
     const itemOutsourcedLaborCost = parseDecimalInput(itemOutsourcedLaborCostInput);
     const manualTotalCost =
@@ -777,6 +851,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       manualKitCost,
       catalogMissingKitPrice,
       extraCost,
+      accessoryItems,
       itemLaborCost,
       itemOutsourcedLaborCost,
       manualTotalCost,
@@ -824,7 +899,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     customCost3m,
     customAllow6m,
     customCost6m,
-    customExtraCost,
+    draftAccessories,
     customIsRawUnpainted,
     leftovers,
     customName,
@@ -841,7 +916,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setItemLaborCostInput('');
     setItemOutsourcedLaborCostInput('');
     setItemEnvironmentLabelInput('');
-    setCustomExtraCost('0');
+    setDraftAccessories([]);
+    setCustomAccessoryNameInput('');
     setManualItemTotalInput('');
     setDoorHasGlassDetail(false);
     setDoorGlassDetailWidthInput('0,30');
@@ -994,9 +1070,26 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setCustomGlassPrice('');
     }
 
-    setCustomExtraCost(
-      item.extraMaterialCost > 0 ? toComma(item.extraMaterialCost) : '0'
-    );
+    if (item.accessoryItems && item.accessoryItems.length > 0) {
+      setDraftAccessories(
+        item.accessoryItems.map((acc) => ({
+          id: acc.id,
+          name: acc.name,
+          costInput: acc.cost > 0 ? toComma(acc.cost) : '',
+        }))
+      );
+    } else if ((item.extraMaterialCost ?? 0) > 0) {
+      setDraftAccessories([
+        {
+          id: 'acc-legacy',
+          name: 'Acessórios / Extras gerais',
+          costInput: toComma(item.extraMaterialCost),
+        },
+      ]);
+    } else {
+      setDraftAccessories([]);
+    }
+    setCustomAccessoryNameInput('');
     setManualItemTotalInput(
       item.manualTotalCost !== null && item.manualTotalCost !== undefined
         ? toComma(item.manualTotalCost)
@@ -1162,6 +1255,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       cost6m: disableBarsForDoor ? 0 : d.cost6m,
       manualKitCost: d.manualKitCost,
       extraMaterialCost: d.extraCost,
+      accessoryItems:
+        d.accessoryItems.length > 0 ? d.accessoryItems : undefined,
       manualTotalCost: d.manualTotalCost,
       laborCost: financials.laborCost,
       outsourcedLaborCost: financials.outsourcedLaborCost,
@@ -1197,7 +1292,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setItemLaborCostInput('');
     setItemOutsourcedLaborCostInput('');
     setItemEnvironmentLabelInput('');
-    setCustomExtraCost('0');
+    setDraftAccessories([]);
+    setCustomAccessoryNameInput('');
     setManualItemTotalInput('');
     setDoorHasGlassDetail(false);
     setDoorGlassDetailWidthInput('0,30');
@@ -3095,28 +3191,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     className="w-full px-3 py-2 text-sm font-mono bg-white border border-amber-300/80 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor="quote-item-extra-cost-input"
-                    className="block text-[11px] font-medium text-slate-700 mb-1"
-                  >
-                    {draftItemPreview.isDoor
-                      ? 'Acessórios / Ferragens (R$)'
-                      : 'Extras / Acessórios (R$)'}
-                  </label>
-                  <input
-                    id="quote-item-extra-cost-input"
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0,00"
-                    value={customExtraCost}
-                    onChange={(e) =>
-                      setCustomExtraCost(e.target.value.replace(/[^0-9.,]/g, ''))
-                    }
-                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
-                  />
-                </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label
                     htmlFor="quote-manual-total-input"
                     className="block text-[11px] font-medium text-slate-700 mb-1"
@@ -3136,6 +3211,143 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     }
                     className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
                   />
+                </div>
+              </div>
+
+              {/* Acessórios / Ferragens (Apenas uso interno — cálculo de lucro real) */}
+              <div
+                data-accessories-editor="true"
+                className="p-3.5 sm:p-4 rounded-xl bg-slate-50/80 border border-slate-200 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-900">
+                      <Wrench className="w-4 h-4 text-[#00A8E8] shrink-0" />
+                      <span>Acessórios / Ferragens</span>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-900 text-white">
+                        Uso interno
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Selecione as ferragens usadas neste item e informe o custo de cada peça para calcular seu lucro real. O cliente não vê esses valores.
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500">
+                      Total Acessórios{draftItemPreview.qty > 1 ? ' (un.)' : ''}
+                    </div>
+                    <div
+                      data-accessories-total-preview="true"
+                      className="font-mono text-sm font-bold text-slate-900 tabular-nums"
+                    >
+                      {formatCurrencyBRL(draftItemPreview.extraCost)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {STANDARD_ACCESSORY_OPTIONS.map((option) => {
+                    const isSelected = draftAccessories.some(
+                      (entry) =>
+                        entry.name.trim().toLowerCase() === option.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        data-accessory-preset={option}
+                        aria-pressed={isSelected}
+                        onClick={() => toggleStandardAccessory(option)}
+                        className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#0B132B] border-[#0B132B] text-white shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-[#00A8E8] hover:text-slate-900'
+                        }`}
+                      >
+                        {isSelected ? (
+                          <Check className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
+                        ) : (
+                          <Plus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <span>{option}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {draftAccessories.length > 0 ? (
+                  <div className="space-y-2 pt-1">
+                    {draftAccessories.map((acc) => (
+                      <div
+                        key={acc.id}
+                        data-accessory-row={acc.name}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-slate-200"
+                      >
+                        <span className="text-xs font-semibold text-slate-800 min-w-0 flex-1 truncate">
+                          {acc.name}
+                        </span>
+                        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                          <label
+                            htmlFor={`acc-cost-${acc.id}`}
+                            className="text-[11px] font-medium text-slate-500"
+                          >
+                            R$
+                          </label>
+                          <input
+                            id={`acc-cost-${acc.id}`}
+                            data-accessory-cost-input={acc.name}
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0,00"
+                            value={acc.costInput}
+                            onChange={(e) =>
+                              updateAccessoryCost(acc.id, e.target.value)
+                            }
+                            className="w-24 sm:w-28 px-2.5 py-2 text-sm font-mono bg-slate-50 border border-slate-200 rounded-lg text-right focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#00A8E8]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeAccessory(acc.id)}
+                            aria-label={`Remover acessório ${acc.name}`}
+                            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 cursor-pointer transition-colors"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500 bg-white/80 border border-dashed border-slate-200 rounded-lg px-3 py-2">
+                    Toque nas opções acima (Puxador, Fechadura, Dobradiças...) ou adicione um item abaixo para lançar os custos.
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <input
+                    id="quote-custom-accessory-name"
+                    type="text"
+                    placeholder="Outro acessório (ex: Veda-fresta, Chumbador)"
+                    value={customAccessoryNameInput}
+                    onChange={(e) => setCustomAccessoryNameInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addCustomAccessory();
+                      }
+                    }}
+                    className="flex-1 min-h-[40px] px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                  />
+                  <button
+                    id="quote-add-custom-accessory-btn"
+                    type="button"
+                    onClick={addCustomAccessory}
+                    disabled={!customAccessoryNameInput.trim()}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer inline-flex items-center justify-center gap-1.5 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Outro acessório</span>
+                  </button>
                 </div>
               </div>
 
@@ -3904,6 +4116,39 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   )}
                 </div>
 
+                {(draftItemPreview.accessoryItems.length > 0 ||
+                  draftItemPreview.extraCost > 0) && (
+                  <div
+                    data-calc-accessories-row="true"
+                    className="bg-white border border-slate-200/90 rounded-lg px-3 py-2.5 space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                        <Wrench className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
+                        <span>
+                          Acessórios / Ferragens (inclusos no Kit/Alumínio
+                          {draftItemPreview.qty > 1
+                            ? ` · ${draftItemPreview.qty}× ${formatCurrencyBRL(
+                                draftItemPreview.extraCost
+                              )}`
+                            : ''}
+                          ):
+                        </span>
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 tabular-nums">
+                        {formatCurrencyBRL(
+                          roundCurrency(
+                            draftItemPreview.extraCost * draftItemPreview.qty
+                          )
+                        )}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 font-mono">
+                      {formatAccessoriesSummaryText(draftItemPreview.accessoryItems)}
+                    </div>
+                  </div>
+                )}
+
                 {/* Detalhamento e m² do Vidro */}
                 <div
                   data-calc-glass-row="true"
@@ -4363,6 +4608,30 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                                 </>
                               )}
                             </div>
+                            {((item.accessoryItems?.length ?? 0) > 0 ||
+                              item.extraMaterialCost > 0) && (
+                              <div
+                                data-item-accessories-breakdown="true"
+                                className="text-[11px] font-mono text-slate-600 mt-1"
+                              >
+                                <span className="font-sans font-semibold text-slate-500">
+                                  Acessórios (interno):{' '}
+                                </span>
+                                {item.accessoryItems && item.accessoryItems.length > 0
+                                  ? formatAccessoriesSummaryText(item.accessoryItems)
+                                  : formatCurrencyBRL(item.extraMaterialCost)}
+                                {item.quantity > 1
+                                  ? ` (${item.quantity} un. = ${formatCurrencyBRL(
+                                      roundCurrency(
+                                        calculateAccessoriesTotal(
+                                          item.accessoryItems,
+                                          item.extraMaterialCost
+                                        ) * item.quantity
+                                      )
+                                    )})`
+                                  : ''}
+                              </div>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <button
@@ -4810,25 +5079,49 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </span>
               </div>
               {items.length > 0 && (
-                <div className="space-y-1 text-[11px] text-slate-400">
+                <div className="space-y-1.5 text-[11px] text-slate-400">
                   {items.map((item) => {
                     const kit =
                       item.kitCost ??
                       Math.max(0, item.totalItemCost - item.glassCost);
+                    const unitAcc = calculateAccessoriesTotal(
+                      item.accessoryItems,
+                      item.extraMaterialCost ?? 0
+                    );
+                    const accSummary = formatAccessoriesSummaryText(
+                      item.accessoryItems
+                    );
                     return (
-                      <div
-                        key={`kit-breakdown-${item.id}`}
-                        className="flex items-center justify-between gap-2"
-                      >
-                        <span className="truncate">
-                          {item.productName} ({item.cutPlan.summaryText})
-                        </span>
-                        <span className="font-mono text-slate-200 tabular-nums shrink-0">
-                          {formatCurrencyBRL(kit)}
-                        </span>
+                      <div key={`kit-breakdown-${item.id}`} className="space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            {item.productName} ({item.cutPlan.summaryText})
+                          </span>
+                          <span className="font-mono text-slate-200 tabular-nums shrink-0">
+                            {formatCurrencyBRL(kit)}
+                          </span>
+                        </div>
+                        {(accSummary || unitAcc > 0) && (
+                          <div className="pl-2 text-[10px] text-cyan-200/90 font-mono">
+                            + Acessórios:{' '}
+                            {accSummary || formatCurrencyBRL(unitAcc)}
+                            {item.quantity > 1 ? ` × ${item.quantity} un.` : ''}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
+                  {calculateQuoteAccessoriesTotal(items) > 0 && (
+                    <div
+                      data-quote-accessories-total="true"
+                      className="flex items-center justify-between gap-2 pt-1.5 mt-1 border-t border-slate-700/80 text-cyan-300 font-semibold"
+                    >
+                      <span>Subtotal Acessórios / Ferragens:</span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {formatCurrencyBRL(calculateQuoteAccessoriesTotal(items))}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

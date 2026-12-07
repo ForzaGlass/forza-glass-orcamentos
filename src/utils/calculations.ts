@@ -1,5 +1,6 @@
 import {
   PROJECT_EXECUTION_STAGES,
+  type AccessoryCostItem,
   type BarCutPlan,
   type CatalogProduct,
   type ClientRecord,
@@ -1997,6 +1998,62 @@ export function isItemWithoutGlass(
     (!item.glassTypeId && (item.glassPricePerM2 ?? 0) <= 0)
   );
 }
+
+export const STANDARD_ACCESSORY_OPTIONS = [
+  'Puxador',
+  'Fechadura',
+  'Dobradiças',
+  'Parafuso / Buchas',
+  'Mola / Amortecedor',
+  'Roldana / Guia',
+  'Bate-fecha / Trinco',
+  'Silicone / Vedação',
+] as const;
+
+export function calculateAccessoriesTotal(
+  accessoryItems?: AccessoryCostItem[] | null,
+  legacyExtraMaterialCost = 0
+): number {
+  if (accessoryItems && accessoryItems.length > 0) {
+    const sum = accessoryItems.reduce(
+      (acc, entry) => acc + Math.max(0, Number(entry.cost) || 0),
+      0
+    );
+    return roundCurrency(sum);
+  }
+  return roundCurrency(Math.max(0, Number(legacyExtraMaterialCost) || 0));
+}
+
+export function formatAccessoriesSummaryText(
+  accessoryItems?: AccessoryCostItem[] | null
+): string {
+  if (!accessoryItems || accessoryItems.length === 0) return '';
+  return accessoryItems
+    .filter((entry) => entry.name.trim().length > 0)
+    .map(
+      (entry) =>
+        `${entry.name.trim()} (${formatCurrencyBRL(
+          roundCurrency(Math.max(0, Number(entry.cost) || 0))
+        )})`
+    )
+    .join(' · ');
+}
+
+export function calculateQuoteAccessoriesTotal(
+  items: Pick<QuoteItem, 'accessoryItems' | 'extraMaterialCost' | 'quantity'>[]
+): number {
+  return roundCurrency(
+    items.reduce((sum, item) => {
+      const qty = Math.max(1, item.quantity || 1);
+      const unitAcc = calculateAccessoriesTotal(
+        item.accessoryItems,
+        item.extraMaterialCost ?? 0
+      );
+      return sum + unitAcc * qty;
+    }, 0)
+  );
+}
+
 
 
 
