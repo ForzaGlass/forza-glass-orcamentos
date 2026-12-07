@@ -28,6 +28,7 @@ import {
   Home,
   Camera,
   UserPlus,
+  Upload,
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
@@ -84,11 +85,14 @@ import {
   isValidCep,
   mapCurtainLayoutToShape,
   normalizeCepDigits,
+  normalizeQuoteItemPhotos,
   parseDecimalInput,
   resolveEffectiveExecutionStage,
   resolveGlassCurtainSummary,
+  resolveItemGalleryPhotos,
   roundCurrency,
 } from '../utils/calculations';
+import { uploadImageAsset } from '../services/supabaseClient';
 import { lookupAddressByCep } from '../utils/viacep';
 import {
   createDefaultWarranties,
@@ -102,7 +106,7 @@ import {
 import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
 import { SearchableSelect } from './SearchableSelect';
-import { BrandMark } from './BrandVisuals';
+import { BrandMark, ProductImage } from './BrandVisuals';
 import { Cortina3DPreview } from './Cortina3DPreview';
 import { CurtainGlassAlertBadge } from './CurtainGlassAlertBadge';
 import { WhatsAppDispatchModal } from './WhatsAppDispatchModal';
@@ -224,6 +228,17 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [itemOutsourcedLaborCostInput, setItemOutsourcedLaborCostInput] = useState('');
   const [itemEnvironmentLabelInput, setItemEnvironmentLabelInput] = useState('');
   const [customIsRawUnpainted, setCustomIsRawUnpainted] = useState(false);
+  const [itemPhotoUrl, setItemPhotoUrl] = useState(
+    () => products[0]?.photoUrl ?? ''
+  );
+  const [itemDetailPhotos, setItemDetailPhotos] = useState<[string, string]>(() => {
+    const details = (products[0]?.detailPhotos ?? []).filter(Boolean).slice(0, 2);
+    return [details[0] ?? '', details[1] ?? ''];
+  });
+  const [uploadingItemPhotoKey, setUploadingItemPhotoKey] = useState<string | null>(
+    null
+  );
+  const [itemPhotoError, setItemPhotoError] = useState('');
   const [itemIsPremium, setItemIsPremium] = useState<boolean>(() => {
     const firstProd = products[0];
     if (!firstProd) return false;
@@ -232,6 +247,91 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       : undefined;
     return firstProd.isPremium ?? isPremiumPartnerBrand(firstBrand?.name);
   });
+
+  const applyCatalogProductPhotos = (prod?: CatalogProduct) => {
+    setItemPhotoUrl(prod?.photoUrl ?? '');
+    const details = (prod?.detailPhotos ?? []).filter(Boolean).slice(0, 2);
+    setItemDetailPhotos([details[0] ?? '', details[1] ?? '']);
+    setItemPhotoError('');
+  };
+
+  const handleUploadItemPhotoSlot = async (
+    slot: 'main' | 'detail-0' | 'detail-1',
+    file?: File
+  ) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setItemPhotoError('Selecione um arquivo de imagem válido (JPG, PNG ou WebP).');
+      return;
+    }
+    setItemPhotoError('');
+    setUploadingItemPhotoKey(slot);
+    try {
+      const url = await uploadImageAsset(file, 'products');
+      if (slot === 'main') {
+        setItemPhotoUrl(url);
+      } else if (slot === 'detail-0') {
+        setItemDetailPhotos((prev) => [url, prev[1]]);
+      } else {
+        setItemDetailPhotos((prev) => [prev[0], url]);
+      }
+      triggerHapticFeedback('confirm');
+    } catch {
+      setItemPhotoError('Não foi possível processar esta foto. Tente outra imagem.');
+    } finally {
+      setUploadingItemPhotoKey(null);
+    }
+  };
+
+  const handleUploadMultipleItemPhotos = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const currentSlots: [string, string, string] = [
+      itemPhotoUrl.trim(),
+      itemDetailPhotos[0].trim(),
+      itemDetailPhotos[1].trim(),
+    ];
+    const emptyIndices = currentSlots
+      .map((val, idx) => (val === '' ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    if (emptyIndices.length === 0) {
+      setItemPhotoError(
+        'Você já anexou 3 fotos neste produto. Remova uma foto para adicionar outra.'
+      );
+      return;
+    }
+
+    const imageFiles = Array.from(fileList).filter((f) =>
+      f.type.startsWith('image/')
+    );
+    if (imageFiles.length === 0) {
+      setItemPhotoError('Selecione arquivos de imagem válidos (JPG, PNG ou WebP).');
+      return;
+    }
+
+    setItemPhotoError('');
+    setUploadingItemPhotoKey('multi');
+    try {
+      const chosen = imageFiles.slice(0, emptyIndices.length);
+      const uploadedUrls = await Promise.all(
+        chosen.map((file) => uploadImageAsset(file, 'products'))
+      );
+      const nextSlots: [string, string, string] = [...currentSlots];
+      uploadedUrls.forEach((url, i) => {
+        const targetIdx = emptyIndices[i];
+        if (targetIdx !== undefined) {
+          nextSlots[targetIdx] = url;
+        }
+      });
+      setItemPhotoUrl(nextSlots[0]);
+      setItemDetailPhotos([nextSlots[1], nextSlots[2]]);
+      triggerHapticFeedback('confirm');
+    } catch {
+      setItemPhotoError('Não foi possível processar as imagens selecionadas.');
+    } finally {
+      setUploadingItemPhotoKey(null);
+    }
+  };
 
   const itemEditorRef = useRef<HTMLElement | null>(null);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -748,11 +848,19 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setDoorGlassDetailHeightInput('1,80');
     setDoorGlassDetailSheetsInput('1');
     setDoorGlassDetailCostInput('');
+    setItemPhotoError('');
+    if (itemMode === 'catalog') {
+      applyCatalogProductPhotos(products.find((p) => p.id === selectedProductId));
+    } else {
+      setItemPhotoUrl('');
+      setItemDetailPhotos(['', '']);
+    }
   };
 
   const handleStartEditItem = (item: QuoteItem) => {
     const toComma = (val: number) => String(val).replace('.', ',');
     setFormError('');
+    setItemPhotoError('');
     setEditingItemId(item.id);
     setEditingReusedLeftoverId(item.reusedLeftoverId ?? null);
 
@@ -793,6 +901,18 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setCustomCost6m(toComma(item.cost6m));
       setCustomIsRawUnpainted(Boolean(item.isRawUnpainted));
     }
+
+    const restoredMain =
+      (item.photoUrl || catalogMatch?.photoUrl || '').trim();
+    const restoredDetails = (
+      item.detailPhotos && item.detailPhotos.length > 0
+        ? item.detailPhotos
+        : catalogMatch?.detailPhotos ?? []
+    )
+      .filter(Boolean)
+      .slice(0, 2);
+    setItemPhotoUrl(restoredMain);
+    setItemDetailPhotos([restoredDetails[0] ?? '', restoredDetails[1] ?? '']);
 
     setManualKitCostInput(
       item.manualKitCost !== null && item.manualKitCost !== undefined
@@ -1002,11 +1122,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
         d.brand?.certificationSeal ??
         existingEditingItem?.brandCertificationSeal ??
         '',
-      photoUrl: d.prod?.photoUrl ?? existingEditingItem?.photoUrl ?? '',
-      detailPhotos:
-        d.prod
-          ? (d.prod.detailPhotos ?? []).filter(Boolean).slice(0, 2)
-          : existingEditingItem?.detailPhotos ?? [],
+      ...normalizeQuoteItemPhotos(itemPhotoUrl, itemDetailPhotos),
       technicalDifferentials: d.prod
         ? d.prod.technicalDifferentials
         : customDiff.trim(),
@@ -1088,6 +1204,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setDoorGlassDetailHeightInput('1,80');
     setDoorGlassDetailSheetsInput('1');
     setDoorGlassDetailCostInput('');
+    setItemPhotoError('');
     if (itemMode === 'custom') {
       setCustomName('');
       setCustomBrandId('');
@@ -1095,6 +1212,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setCustomDiff('');
       setCustomIsRawUnpainted(false);
       setItemIsPremium(false);
+      setItemPhotoUrl('');
+      setItemDetailPhotos(['', '']);
+    } else {
+      applyCatalogProductPhotos(d.prod);
     }
   };
 
@@ -2152,6 +2273,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                       setItemIsPremium(
                         prod?.isPremium ?? isPremiumPartnerBrand(br?.name)
                       );
+                      applyCatalogProductPhotos(prod);
                       if (prod?.category === 'Porta') {
                         if (doorMaterial === 'aluminio' && !doorHasGlassDetail) {
                           setSelectedGlassId(NO_GLASS_OPTION_ID);
@@ -2180,6 +2302,11 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                       setItemIsPremium(
                         isPremiumPartnerBrand(selectedBrand?.name ?? customBrandName)
                       );
+                      if (!editingItemId) {
+                        setItemPhotoUrl('');
+                        setItemDetailPhotos(['', '']);
+                        setItemPhotoError('');
+                      }
                       if (customCategory === 'Porta') {
                         if (doorMaterial === 'aluminio' && !doorHasGlassDetail) {
                           setSelectedGlassId(NO_GLASS_OPTION_ID);
@@ -2216,6 +2343,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     setItemIsPremium(
                       prod?.isPremium ?? isPremiumPartnerBrand(br?.name)
                     );
+                    applyCatalogProductPhotos(prod);
                     if (prod?.category === 'Porta') {
                       if (doorMaterial === 'aluminio' && !doorHasGlassDetail) {
                         setSelectedGlassId(NO_GLASS_OPTION_ID);
@@ -3517,6 +3645,178 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </div>
               )}
 
+              {/* Fotos do Produto na Proposta (até 3 fotos) */}
+              <div
+                data-quote-item-photos="true"
+                className="p-3.5 rounded-xl bg-slate-50/75 border border-slate-200 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 text-[#00A8E8]" />
+                      <span>
+                        Fotos do Produto na Proposta (
+                        <span className="font-mono tabular-nums">
+                          {[itemPhotoUrl, ...itemDetailPhotos].filter((u) => u.trim().length > 0).length}
+                          /3
+                        </span>
+                        )
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Exibidas para o cliente no cartão deste item (modelo da porta, ferragens ou local instalado).
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {itemMode === 'catalog' &&
+                      draftItemPreview.prod &&
+                      (draftItemPreview.prod.photoUrl ||
+                        (draftItemPreview.prod.detailPhotos?.length ?? 0) > 0) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            applyCatalogProductPhotos(draftItemPreview.prod)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 bg-white hover:border-[#00A8E8] text-[11px] font-medium text-slate-700 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3 text-slate-500" />
+                          <span>Restaurar do catálogo</span>
+                        </button>
+                      )}
+                    <label
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                        uploadingItemPhotoKey === 'multi'
+                          ? 'bg-[#00A8E8] border-[#00A8E8] text-white'
+                          : 'bg-white border-slate-200 hover:border-[#00A8E8] text-slate-800'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#00A8E8]" />
+                      <span>
+                        {uploadingItemPhotoKey === 'multi'
+                          ? 'Enviando...'
+                          : 'Selecionar fotos'}
+                      </span>
+                      <input
+                        id="quote-item-photos-multi-input"
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        aria-label="Selecionar até 3 fotos do produto"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const files = e.target.files;
+                          void handleUploadMultipleItemPhotos(files).then(() => {
+                            e.target.value = '';
+                          });
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {itemPhotoError && (
+                  <p
+                    role="alert"
+                    className="text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5"
+                  >
+                    {itemPhotoError}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        slotKey: 'main' as const,
+                        inputId: 'quote-item-photo-main-input',
+                        title: 'Foto Principal',
+                        hint: 'Modelo / visão geral',
+                        url: itemPhotoUrl,
+                        onClear: () => setItemPhotoUrl(''),
+                      },
+                      {
+                        slotKey: 'detail-0' as const,
+                        inputId: 'quote-item-photo-detail-0-input',
+                        title: 'Foto 2 (Detalhe)',
+                        hint: 'Visor, ferragem ou puxador',
+                        url: itemDetailPhotos[0],
+                        onClear: () =>
+                          setItemDetailPhotos((prev) => ['', prev[1]]),
+                      },
+                      {
+                        slotKey: 'detail-1' as const,
+                        inputId: 'quote-item-photo-detail-1-input',
+                        title: 'Foto 3 (Detalhe)',
+                        hint: 'Acabamento ou ambiente',
+                        url: itemDetailPhotos[1],
+                        onClear: () =>
+                          setItemDetailPhotos((prev) => [prev[0], '']),
+                      },
+                    ] as const
+                  ).map((slot) => (
+                    <div
+                      key={slot.slotKey}
+                      data-quote-photo-slot={slot.slotKey}
+                      className="p-2.5 rounded-xl border border-slate-200 bg-white space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-semibold text-slate-800">
+                          {slot.title}
+                        </span>
+                        {slot.url && (
+                          <button
+                            type="button"
+                            onClick={slot.onClear}
+                            aria-label={`Remover ${slot.title}`}
+                            className="p-0.5 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {slot.url ? (
+                        <div className="rounded-lg overflow-hidden border border-slate-200 h-20 bg-slate-50">
+                          <ProductImage
+                            src={slot.url}
+                            alt={slot.title}
+                            className="w-full h-full"
+                          />
+                        </div>
+                      ) : (
+                        <div className="h-20 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 flex flex-col items-center justify-center text-[10px] text-slate-400 text-center px-2">
+                          <span>{slot.hint}</span>
+                        </div>
+                      )}
+
+                      <label className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 bg-white hover:border-[#00A8E8] text-[11px] font-medium text-slate-700 cursor-pointer">
+                        <Upload className="w-3 h-3 text-[#00A8E8] shrink-0" />
+                        <span>
+                          {uploadingItemPhotoKey === slot.slotKey
+                            ? 'Enviando...'
+                            : slot.url
+                            ? 'Trocar foto'
+                            : 'Enviar foto'}
+                        </span>
+                        <input
+                          id={slot.inputId}
+                          type="file"
+                          accept="image/*"
+                          aria-label={`Upload ${slot.title}`}
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            void handleUploadItemPhotoSlot(slot.slotKey, file);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <label className="flex items-start gap-2.5 p-3 rounded-xl bg-cyan-50/70 border border-[#00A8E8]/35 cursor-pointer">
                 <input
                   type="checkbox"
@@ -3829,6 +4129,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     },
                     usedLeftoverIds.filter((id) => id !== item.reusedLeftoverId)
                   );
+                  const galleryPhotos = resolveItemGalleryPhotos(item, products);
                   return (
                     <div
                       key={item.id}
@@ -3840,10 +4141,23 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                       }`}
                     >
                       <div className="flex flex-col gap-2.5">
-                        <div
-                          data-quote-item-specs={idx}
-                          className="w-full min-w-0 space-y-1.5"
-                        >
+                        <div className="flex items-start gap-3 w-full min-w-0">
+                          {galleryPhotos.length > 0 && (
+                            <div
+                              data-quote-item-thumb={item.id}
+                              className="w-12 h-12 rounded-lg border border-slate-200 overflow-hidden bg-slate-50 shrink-0 mt-0.5"
+                            >
+                              <ProductImage
+                                src={galleryPhotos[0].url}
+                                alt={item.productName}
+                                className="w-full h-full"
+                              />
+                            </div>
+                          )}
+                          <div
+                            data-quote-item-specs={idx}
+                            className="flex-1 min-w-0 space-y-1.5"
+                          >
                           <div className="text-sm font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                             <span>
                               {idx + 1}. {item.productName}{' '}
@@ -3946,13 +4260,17 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                                 </span>
                               </>
                             )}
-                            {(item.detailPhotos?.filter(Boolean).length ?? 0) > 0 && (
+                            {galleryPhotos.length > 0 && (
                               <>
                                 <span className="text-slate-300" aria-hidden="true">
                                   ·
                                 </span>
-                                <span className="whitespace-nowrap">
-                                  {1 + (item.detailPhotos?.filter(Boolean).length ?? 0)} fotos
+                                <span
+                                  data-quote-item-photo-count={item.id}
+                                  className="whitespace-nowrap font-medium text-[#0077A8] tabular-nums"
+                                >
+                                  {galleryPhotos.length}{' '}
+                                  {galleryPhotos.length === 1 ? 'foto' : 'fotos'}
                                 </span>
                               </>
                             )}
@@ -4006,6 +4324,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                             </span>
                             {item.cutPlan.summaryText}
                           </div>
+                        </div>
                         </div>
 
                         <div className="w-full flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100">

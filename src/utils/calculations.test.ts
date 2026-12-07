@@ -27,6 +27,7 @@ import {
   isPremiumPartnerBrand,
   isValidCep,
   mergeEssentialFinishColors,
+  normalizeQuoteItemPhotos,
   parseDecimalInput,
   parseTechnicalBullets,
   resolveApprovalTimelineSteps,
@@ -1708,3 +1709,38 @@ test('client feedback WhatsApp URLs route client feedback to company 21 99713-93
   assert.ok(replyUrl.startsWith('https://wa.me/5521977778888?text='));
   assert.ok(decodeURIComponent(replyUrl).includes('pela sua sugestão'));
 });
+
+test('normalizeQuoteItemPhotos deduplicates, promotes slot 1 when main is empty, and caps at 3 photos', () => {
+  const promoted = normalizeQuoteItemPhotos('', [
+    'https://cdn.example/detail-1.jpg',
+    'https://cdn.example/detail-2.jpg',
+  ]);
+  assert.equal(promoted.photoUrl, 'https://cdn.example/detail-1.jpg');
+  assert.deepEqual(promoted.detailPhotos, ['https://cdn.example/detail-2.jpg']);
+
+  const capped = normalizeQuoteItemPhotos(' https://cdn.example/main.jpg ', [
+    'https://cdn.example/main.jpg',
+    'https://cdn.example/d1.jpg',
+    'https://cdn.example/d2.jpg',
+    'https://cdn.example/d3.jpg',
+  ]);
+  assert.equal(capped.photoUrl, 'https://cdn.example/main.jpg');
+  assert.deepEqual(capped.detailPhotos, [
+    'https://cdn.example/d1.jpg',
+    'https://cdn.example/d2.jpg',
+  ]);
+
+  const gallery = resolveItemGalleryPhotos(
+    {
+      productId: null,
+      photoUrl: capped.photoUrl,
+      detailPhotos: capped.detailPhotos,
+    },
+    []
+  );
+  assert.equal(gallery.length, 3);
+  assert.equal(gallery[0].label, 'Foto Principal');
+  assert.equal(gallery[1].label, 'Detalhe Técnico 1');
+  assert.equal(gallery[2].label, 'Detalhe Técnico 2');
+});
+

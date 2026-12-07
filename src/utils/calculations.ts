@@ -1384,6 +1384,24 @@ export function resolveItemGalleryPhotos(
   return gallery;
 }
 
+export function normalizeQuoteItemPhotos(
+  photoUrl?: string,
+  detailPhotos?: string[]
+): { photoUrl: string; detailPhotos: string[] } {
+  const unique: string[] = [];
+  const candidates = [photoUrl ?? '', ...(detailPhotos ?? [])];
+  for (const raw of candidates) {
+    const clean = (raw || '').trim();
+    if (!clean || unique.includes(clean)) continue;
+    unique.push(clean);
+    if (unique.length >= 3) break;
+  }
+  return {
+    photoUrl: unique[0] ?? '',
+    detailPhotos: unique.slice(1, 3),
+  };
+}
+
 const ESSENTIAL_FINISH_COLORS: FinishColor[] = [
   { id: 'col-preto', name: 'Preto Fosco', hexCode: '#18181B' },
   { id: 'col-branco', name: 'Branco', hexCode: '#F8FAFC' },
