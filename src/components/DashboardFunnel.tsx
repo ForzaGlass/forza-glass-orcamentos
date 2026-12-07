@@ -17,10 +17,15 @@ import {
   Check,
   UserPlus,
   Camera,
+  Star,
+  Heart,
+  Lightbulb,
 } from 'lucide-react';
 import {
   PROJECT_EXECUTION_STAGES,
   QUOTE_STATUSES,
+  type ClientFeedback,
+  type ClientFeedbackCategory,
   type ForzaSettings,
   type LeftoverStockItem,
   type ProjectExecutionStage,
@@ -35,6 +40,7 @@ import {
   resolveEffectiveExecutionStage,
 } from '../utils/calculations';
 import {
+  buildAdminFeedbackReplyWhatsAppUrl,
   buildClientProposalUrl,
   buildClientRegistrationUrl,
   buildInternalSummaryWhatsAppUrl,
@@ -42,6 +48,27 @@ import {
 import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
 import { WhatsAppDispatchModal } from './WhatsAppDispatchModal';
+
+const FEEDBACK_CATEGORY_META: Record<
+  ClientFeedbackCategory,
+  { label: string; colorClass: string; icon: React.ReactNode }
+> = {
+  elogio: {
+    label: 'Elogio',
+    colorClass: 'text-emerald-700',
+    icon: <Heart className="w-3.5 h-3.5 text-emerald-600" />,
+  },
+  sugestao: {
+    label: 'Sugestão',
+    colorClass: 'text-[#0077A8]',
+    icon: <Lightbulb className="w-3.5 h-3.5 text-[#00A8E8]" />,
+  },
+  duvida: {
+    label: 'Dúvida',
+    colorClass: 'text-amber-700',
+    icon: <MessageSquare className="w-3.5 h-3.5 text-amber-600" />,
+  },
+};
 
 interface DashboardFunnelProps {
   quotes: Quote[];
@@ -52,6 +79,7 @@ interface DashboardFunnelProps {
   onPreviewPublicQuote: (quote: Quote) => void;
   onChangeStatus: (quote: Quote, newStatus: QuoteStatus) => void;
   onChangeExecutionStage: (quote: Quote, newStage: ProjectExecutionStage) => void;
+  onMarkFeedbackRead?: (quote: Quote, feedbackId: string) => Promise<void> | void;
   onDeleteQuote: (quoteId: string) => void;
 }
 
@@ -94,6 +122,7 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
   onPreviewPublicQuote,
   onChangeStatus,
   onChangeExecutionStage,
+  onMarkFeedbackRead,
   onDeleteQuote,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'Todos' | QuoteStatus>('Todos');
@@ -146,6 +175,23 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
       .sort((a, b) => a.visitDatetime.localeCompare(b.visitDatetime))
       .slice(0, 6);
   }, [quotes]);
+
+  const clientFeedbackEntries = useMemo(() => {
+    const entries: { quote: Quote; feedback: ClientFeedback }[] = [];
+    for (const q of quotes) {
+      for (const fb of q.clientFeedbacks ?? []) {
+        entries.push({ quote: q, feedback: fb });
+      }
+    }
+    return entries.sort((a, b) =>
+      b.feedback.createdAt.localeCompare(a.feedback.createdAt)
+    );
+  }, [quotes]);
+
+  const unreadFeedbackCount = useMemo(
+    () => clientFeedbackEntries.filter((entry) => !entry.feedback.readByAdmin).length,
+    [clientFeedbackEntries]
+  );
 
   const filteredQuotes = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -353,6 +399,139 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
         )}
       </section>
 
+      {/* Voz do Cliente · Elogios, Sugestões & Feedbacks */}
+      <section
+        data-admin-feedbacks-section="true"
+        className="bg-white border border-slate-200 rounded-xl p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-100">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              Voz do Cliente · Elogios, Sugestões & Dúvidas
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Recados e avaliações enviados diretamente pelos clientes no link da proposta
+            </p>
+          </div>
+          <div className="text-xs font-mono text-slate-500 tabular-nums">
+            {unreadFeedbackCount > 0 ? (
+              <span className="font-semibold text-[#0077A8]">
+                {unreadFeedbackCount}{' '}
+                {unreadFeedbackCount === 1 ? 'novo recado' : 'novos recados'}
+              </span>
+            ) : (
+              <span>
+                {clientFeedbackEntries.length}{' '}
+                {clientFeedbackEntries.length === 1 ? 'recebido' : 'recebidos'}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {clientFeedbackEntries.length === 0 ? (
+          <div className="py-6 text-center text-sm text-slate-500">
+            Nenhum feedback enviado ainda. Quando o cliente responder no link da proposta, os elogios e sugestões aparecem aqui.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {clientFeedbackEntries.map(({ quote, feedback }) => {
+              const catMeta = FEEDBACK_CATEGORY_META[feedback.category];
+              const isUnread = !feedback.readByAdmin;
+              return (
+                <div
+                  key={feedback.id}
+                  data-admin-feedback-item={feedback.id}
+                  data-feedback-unread={isUnread ? 'true' : 'false'}
+                  className={`py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                    isUnread ? 'bg-cyan-50/35 -mx-5 px-5' : ''
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      <span
+                        className={`inline-flex items-center gap-1 font-semibold ${catMeta.colorClass}`}
+                      >
+                        {catMeta.icon}
+                        <span>{catMeta.label}</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-600 tabular-nums">
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                        <span>{feedback.rating}/5</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono font-semibold text-slate-700">
+                        {quote.quoteNumber}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-slate-700 truncate">
+                        {feedback.authorName || quote.clientName}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        {formatDateTimeBR(feedback.createdAt)}
+                      </span>
+                      {isUnread && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-[#0077A8]">Novo</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-sm text-slate-800 leading-relaxed">
+                      “{feedback.message}”
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isUnread && onMarkFeedbackRead && (
+                      <button
+                        type="button"
+                        data-mark-feedback-read={feedback.id}
+                        onClick={() => {
+                          triggerHapticFeedback('confirm');
+                          triggerVisualFeedback(`read-${feedback.id}`);
+                          void onMarkFeedbackRead(quote, feedback.id);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                          activeFeedbackKey === `read-${feedback.id}`
+                            ? 'bg-[#0284C7] border-[#0284C7] text-white animate-forza-pulse'
+                            : 'bg-white border-slate-200 hover:border-[#00A8E8] text-slate-700 hover:text-[#0077A8]'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Marcar como lido</span>
+                      </button>
+                    )}
+
+                    <a
+                      href={buildAdminFeedbackReplyWhatsAppUrl(quote, feedback, settings)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => triggerHapticFeedback('light')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg bg-[#00A8E8] hover:bg-[#0093CC] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Responder no WhatsApp</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => onPreviewPublicQuote(quote)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-slate-200 bg-white hover:border-[#00A8E8] text-xs font-medium text-slate-700 hover:text-[#00A8E8] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Abrir Proposta</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Funil de Orçamentos */}
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -549,6 +728,28 @@ export const DashboardFunnel: React.FC<DashboardFunnelProps> = ({
                             </span>
                           </>
                         )}
+                        {(quote.clientFeedbacks?.length ?? 0) > 0 && (() => {
+                          const totalFb = quote.clientFeedbacks!.length;
+                          const unreadFb = quote.clientFeedbacks!.filter(
+                            (fb) => !fb.readByAdmin
+                          ).length;
+                          return (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                data-quote-feedback-indicator={quote.id}
+                                className="inline-flex items-center gap-1 font-medium text-[#0077A8] tabular-nums"
+                              >
+                                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                <span>
+                                  {totalFb}{' '}
+                                  {totalFb === 1 ? 'feedback' : 'feedbacks'}
+                                  {unreadFb > 0 ? ` (${unreadFb} novo)` : ''}
+                                </span>
+                              </span>
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
 

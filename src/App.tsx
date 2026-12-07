@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type {
   CatalogProduct,
+  ClientFeedback,
   ClientRecord,
   FinishColor,
   ForzaSettings,
@@ -244,6 +245,15 @@ export default function App() {
           await upsertQuoteToStore(updated);
           setPublicData({ ...publicData, quote: updated });
         }}
+        onSubmitFeedback={async (feedback: ClientFeedback) => {
+          const updated: Quote = {
+            ...publicData.quote!,
+            clientFeedbacks: [feedback, ...(publicData.quote!.clientFeedbacks ?? [])],
+            updatedAt: new Date().toISOString(),
+          };
+          await upsertQuoteToStore(updated);
+          setPublicData({ ...publicData, quote: updated });
+        }}
       />
     );
   }
@@ -297,6 +307,23 @@ export default function App() {
             approvalCode: protocolCode,
             executionStage: 'conferencia_tecnica',
             updatedAt: nowIso,
+          };
+          await upsertQuoteToStore(updated);
+          setPreviewQuote(updated);
+          setDb((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  quotes: prev.quotes.map((q) => (q.id === updated.id ? updated : q)),
+                }
+              : prev
+          );
+        }}
+        onSubmitFeedback={async (feedback: ClientFeedback) => {
+          const updated: Quote = {
+            ...previewQuote,
+            clientFeedbacks: [feedback, ...(previewQuote.clientFeedbacks ?? [])],
+            updatedAt: new Date().toISOString(),
           };
           await upsertQuoteToStore(updated);
           setPreviewQuote(updated);
@@ -501,6 +528,25 @@ export default function App() {
     );
   };
 
+  const handleMarkFeedbackRead = async (quote: Quote, feedbackId: string) => {
+    const updated: Quote = {
+      ...quote,
+      clientFeedbacks: (quote.clientFeedbacks ?? []).map((fb) =>
+        fb.id === feedbackId ? { ...fb, readByAdmin: true } : fb
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+    await upsertQuoteToStore(updated);
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            quotes: prev.quotes.map((q) => (q.id === updated.id ? updated : q)),
+          }
+        : prev
+    );
+  };
+
   const navItems: { id: NavSection; label: string; icon: React.ReactNode }[] = [
     {
       id: 'funnel',
@@ -648,6 +694,7 @@ export default function App() {
             onPreviewPublicQuote={(quote) => setPreviewQuote(quote)}
             onChangeStatus={handleChangeQuoteStatus}
             onChangeExecutionStage={handleChangeExecutionStage}
+            onMarkFeedbackRead={handleMarkFeedbackRead}
             onDeleteQuote={handleDeleteQuote}
           />
         )}

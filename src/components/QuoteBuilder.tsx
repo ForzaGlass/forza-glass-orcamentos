@@ -255,6 +255,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [doorOpeningSystem, setDoorOpeningSystem] =
     useState<DoorOpeningSystem>('dobradicas');
   const [doorHasGlassDetail, setDoorHasGlassDetail] = useState(false);
+  const [doorGlassDetailWidthInput, setDoorGlassDetailWidthInput] = useState('0,30');
+  const [doorGlassDetailHeightInput, setDoorGlassDetailHeightInput] = useState('1,80');
+  const [doorGlassDetailSheetsInput, setDoorGlassDetailSheetsInput] = useState('1');
   const [doorGlassDetailCostInput, setDoorGlassDetailCostInput] = useState('');
 
   // Glass Curtain 3D multi-side configurator state
@@ -443,11 +446,31 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     const isDoor = activeCategory === 'Porta';
     const hasDoorGlassDetail =
       isDoor && doorMaterial === 'aluminio' && doorHasGlassDetail;
+    const doorDetailW = hasDoorGlassDetail
+      ? parseDecimalInput(doorGlassDetailWidthInput)
+      : 0;
+    const doorDetailH = hasDoorGlassDetail
+      ? parseDecimalInput(doorGlassDetailHeightInput)
+      : 0;
+    const doorDetailSheets = Math.max(
+      1,
+      Math.round(parseDecimalInput(doorGlassDetailSheetsInput) || 1)
+    );
+    const hasDoorDetailDimensions =
+      hasDoorGlassDetail && doorDetailW > 0 && doorDetailH > 0;
+
     const isNoGlass =
       hasDoorGlassDetail
         ? false
         : selectedGlassId === NO_GLASS_OPTION_ID ||
           (isDoor && doorMaterial === 'aluminio' && !doorHasGlassDetail);
+    const legacyManualDetailCost =
+      hasDoorGlassDetail &&
+      !hasDoorDetailDimensions &&
+      doorGlassDetailCostInput.trim() !== ''
+        ? parseDecimalInput(doorGlassDetailCostInput)
+        : null;
+
     const doorSpec: DoorSpec | null = isDoor
       ? {
           material: doorMaterial,
@@ -455,9 +478,16 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           ...(doorMaterial === 'aluminio'
             ? {
                 hasGlassDetail: doorHasGlassDetail,
-                glassDetailCost: doorHasGlassDetail
-                  ? parseDecimalInput(doorGlassDetailCostInput)
-                  : 0,
+                ...(hasDoorDetailDimensions
+                  ? {
+                      glassDetailWidthMeters: doorDetailW,
+                      glassDetailHeightMeters: doorDetailH,
+                      glassDetailSheetCount: doorDetailSheets,
+                    }
+                  : {}),
+                ...(legacyManualDetailCost !== null
+                  ? { glassDetailCost: legacyManualDetailCost }
+                  : {}),
               }
             : {}),
         }
@@ -490,11 +520,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     const glassBrand = !isNoGlass && glass?.brandId
       ? brands.find((b) => b.id === glass.brandId)
       : undefined;
-    const manualGlassCost = hasDoorGlassDetail
-      ? parseDecimalInput(doorGlassDetailCostInput)
-      : null;
+    const manualGlassCost = legacyManualDetailCost;
     const glassPrice =
-      isNoGlass || hasDoorGlassDetail
+      isNoGlass || manualGlassCost !== null
         ? 0
         : customGlassPrice !== ''
         ? parseDecimalInput(customGlassPrice)
@@ -577,6 +605,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       glassPricePerM2: glassPrice,
       manualGlassCost,
       noGlass: isNoGlass,
+      glassDimensionsOverride: hasDoorDetailDimensions
+        ? {
+            widthMeters: doorDetailW,
+            heightMeters: doorDetailH,
+            sheetCount: doorDetailSheets,
+          }
+        : null,
       manualKitCost,
       extraMaterialCost: extraCost,
       manualTotalCost,
@@ -620,6 +655,10 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       isDoor,
       doorSpec,
       hasDoorGlassDetail,
+      hasDoorDetailDimensions,
+      doorDetailW,
+      doorDetailH,
+      doorDetailSheets,
       isNoGlass,
       manualGlassCost,
       glassCurtainConfig,
@@ -671,6 +710,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     doorMaterial,
     doorOpeningSystem,
     doorHasGlassDetail,
+    doorGlassDetailWidthInput,
+    doorGlassDetailHeightInput,
+    doorGlassDetailSheetsInput,
     doorGlassDetailCostInput,
     manualKitCostInput,
     itemLaborCostInput,
@@ -702,6 +744,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setCustomExtraCost('0');
     setManualItemTotalInput('');
     setDoorHasGlassDetail(false);
+    setDoorGlassDetailWidthInput('0,30');
+    setDoorGlassDetailHeightInput('1,80');
+    setDoorGlassDetailSheetsInput('1');
     setDoorGlassDetailCostInput('');
   };
 
@@ -771,16 +816,32 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
         item.doorSpec.material === 'aluminio' && item.doorSpec.hasGlassDetail
       );
       setDoorHasGlassDetail(hasDetail);
-      const detailVal =
-        item.doorSpec.glassDetailCost ??
-        (item.manualGlassCost !== null && item.manualGlassCost !== undefined
-          ? item.manualGlassCost
-          : 0);
-      setDoorGlassDetailCostInput(hasDetail && detailVal > 0 ? toComma(detailVal) : '');
+      const dw = item.doorSpec.glassDetailWidthMeters ?? 0;
+      const dh = item.doorSpec.glassDetailHeightMeters ?? 0;
+      const ds = item.doorSpec.glassDetailSheetCount ?? 1;
+      if (hasDetail && dw > 0 && dh > 0) {
+        setDoorGlassDetailWidthInput(toComma(dw));
+        setDoorGlassDetailHeightInput(toComma(dh));
+        setDoorGlassDetailSheetsInput(String(Math.max(1, Math.round(ds))));
+        setDoorGlassDetailCostInput('');
+      } else {
+        setDoorGlassDetailWidthInput(hasDetail ? '' : '0,30');
+        setDoorGlassDetailHeightInput(hasDetail ? '' : '1,80');
+        setDoorGlassDetailSheetsInput('1');
+        const detailVal =
+          item.doorSpec.glassDetailCost ??
+          (item.manualGlassCost !== null && item.manualGlassCost !== undefined
+            ? item.manualGlassCost
+            : 0);
+        setDoorGlassDetailCostInput(hasDetail && detailVal > 0 ? toComma(detailVal) : '');
+      }
     } else {
       setDoorMaterial('aluminio');
       setDoorOpeningSystem('dobradicas');
       setDoorHasGlassDetail(false);
+      setDoorGlassDetailWidthInput('0,30');
+      setDoorGlassDetailHeightInput('1,80');
+      setDoorGlassDetailSheetsInput('1');
       setDoorGlassDetailCostInput('');
     }
 
@@ -795,7 +856,14 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       !itemNoGlass && item.glassTypeId
         ? glassTypes.find((g) => g.id === item.glassTypeId)
         : undefined;
-    if (itemNoGlass || item.doorSpec?.hasGlassDetail) {
+    const isLegacyFixedDoorDetail =
+      Boolean(item.doorSpec?.hasGlassDetail) &&
+      !(
+        (item.doorSpec?.glassDetailWidthMeters ?? 0) > 0 &&
+        (item.doorSpec?.glassDetailHeightMeters ?? 0) > 0
+      ) &&
+      (item.manualGlassCost ?? 0) > 0;
+    if (itemNoGlass || isLegacyFixedDoorDetail) {
       setCustomGlassPrice('');
     } else if (
       !catalogGlass ||
@@ -890,6 +958,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       glassPricePerM2: d.glassPrice,
       manualGlassCost: d.manualGlassCost,
       noGlass: d.isNoGlass,
+      glassDimensionsOverride: d.hasDoorDetailDimensions
+        ? {
+            widthMeters: d.doorDetailW,
+            heightMeters: d.doorDetailH,
+            sheetCount: d.doorDetailSheets,
+          }
+        : null,
       manualKitCost: d.manualKitCost,
       extraMaterialCost: d.extraCost,
       manualTotalCost: d.manualTotalCost,
@@ -939,7 +1014,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       glassTypeId: d.isNoGlass ? null : d.glass?.id ?? null,
       glassTypeName: resolvedGlassTypeName,
       glassThicknessMm: d.isNoGlass ? null : d.glass?.thicknessMm ?? null,
-      glassPricePerM2: d.isNoGlass || d.hasDoorGlassDetail ? 0 : d.glassPrice,
+      glassPricePerM2:
+        d.isNoGlass || d.manualGlassCost !== null ? 0 : d.glassPrice,
       manualGlassCost: d.manualGlassCost,
       doorSpec: d.doorSpec,
       floorLevel: d.isGlassCurtain ? d.floorLevel : null,
@@ -1008,6 +1084,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setCustomExtraCost('0');
     setManualItemTotalInput('');
     setDoorHasGlassDetail(false);
+    setDoorGlassDetailWidthInput('0,30');
+    setDoorGlassDetailHeightInput('1,80');
+    setDoorGlassDetailSheetsInput('1');
     setDoorGlassDetailCostInput('');
     if (itemMode === 'custom') {
       setCustomName('');
@@ -1034,6 +1113,11 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           cost6m: item.cost6m,
           reusedLeftover: leftover,
         });
+        const hasDoorDetailDims =
+          item.doorSpec?.material === 'aluminio' &&
+          item.doorSpec?.hasGlassDetail &&
+          (item.doorSpec.glassDetailWidthMeters ?? 0) > 0 &&
+          (item.doorSpec.glassDetailHeightMeters ?? 0) > 0;
         const financials = calculateItemFinancials({
           widthMeters: item.widthMeters,
           heightMeters: item.heightMeters,
@@ -1042,6 +1126,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
           glassPricePerM2: item.glassPricePerM2,
           manualGlassCost: item.manualGlassCost,
           noGlass: isItemWithoutGlass(item),
+          glassDimensionsOverride: hasDoorDetailDims
+            ? {
+                widthMeters: item.doorSpec!.glassDetailWidthMeters!,
+                heightMeters: item.doorSpec!.glassDetailHeightMeters!,
+                sheetCount: item.doorSpec!.glassDetailSheetCount ?? 1,
+              }
+            : null,
           manualKitCost: item.manualKitCost,
           extraMaterialCost: item.extraMaterialCost,
           manualTotalCost: item.manualTotalCost,
@@ -2509,7 +2600,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   </div>
 
                   {doorMaterial === 'aluminio' && (
-                    <div className="pt-2 border-t border-[#00A8E8]/20 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div className="pt-2 border-t border-[#00A8E8]/20 space-y-3">
                       <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-slate-200 cursor-pointer">
                         <input
                           id="quote-door-glass-detail-toggle"
@@ -2517,8 +2608,26 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                           checked={doorHasGlassDetail}
                           onChange={(e) => {
                             const checked = e.target.checked;
+                            triggerHapticFeedback('light');
                             setDoorHasGlassDetail(checked);
-                            if (!checked) {
+                            if (checked) {
+                              if (
+                                !selectedGlassId ||
+                                selectedGlassId === NO_GLASS_OPTION_ID
+                              ) {
+                                setSelectedGlassId(glassTypes[0]?.id ?? '');
+                              }
+                              if (doorGlassDetailWidthInput.trim() === '') {
+                                setDoorGlassDetailWidthInput('0,30');
+                              }
+                              if (doorGlassDetailHeightInput.trim() === '') {
+                                setDoorGlassDetailHeightInput('1,80');
+                              }
+                              if (doorGlassDetailSheetsInput.trim() === '') {
+                                setDoorGlassDetailSheetsInput('1');
+                              }
+                              setDoorGlassDetailCostInput('');
+                            } else {
                               setDoorGlassDetailCostInput('');
                               setSelectedGlassId(NO_GLASS_OPTION_ID);
                               setCustomGlassPrice('');
@@ -2531,32 +2640,128 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                             Possui detalhe / visor de vidro
                           </span>
                           <span className="text-[11px] text-slate-500">
-                            Marque para informar o custo do detalhe em R$ (sem cobrar área inteira).
+                            Informe o tamanho do vidro do visor e escolha o tipo abaixo para calcular o m² e o valor automaticamente.
                           </span>
                         </div>
                       </label>
 
                       {doorHasGlassDetail && (
-                        <div>
-                          <label
-                            htmlFor="quote-door-glass-detail-cost"
-                            className="block text-[11px] font-semibold text-slate-700 mb-1"
+                        <div
+                          data-door-glass-dimensions="true"
+                          className="p-3 rounded-lg bg-white border border-[#00A8E8]/40 space-y-2.5"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label
+                                htmlFor="quote-door-glass-width"
+                                className="block text-[11px] font-semibold text-slate-700 mb-1"
+                              >
+                                Largura do Vidro (m)
+                              </label>
+                              <input
+                                id="quote-door-glass-width"
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="Ex: 0,30"
+                                value={doorGlassDetailWidthInput}
+                                onChange={(e) => {
+                                  setDoorGlassDetailCostInput('');
+                                  setDoorGlassDetailWidthInput(
+                                    e.target.value.replace(/[^0-9.,]/g, '')
+                                  );
+                                }}
+                                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="quote-door-glass-height"
+                                className="block text-[11px] font-semibold text-slate-700 mb-1"
+                              >
+                                Altura do Vidro (m)
+                              </label>
+                              <input
+                                id="quote-door-glass-height"
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="Ex: 1,80"
+                                value={doorGlassDetailHeightInput}
+                                onChange={(e) => {
+                                  setDoorGlassDetailCostInput('');
+                                  setDoorGlassDetailHeightInput(
+                                    e.target.value.replace(/[^0-9.,]/g, '')
+                                  );
+                                }}
+                                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="quote-door-glass-sheets"
+                                className="block text-[11px] font-semibold text-slate-700 mb-1"
+                              >
+                                Qtd. de Vidros na Porta
+                              </label>
+                              <input
+                                id="quote-door-glass-sheets"
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="1"
+                                value={doorGlassDetailSheetsInput}
+                                onChange={(e) => {
+                                  setDoorGlassDetailCostInput('');
+                                  setDoorGlassDetailSheetsInput(
+                                    e.target.value.replace(/\D/g, '')
+                                  );
+                                }}
+                                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                              />
+                            </div>
+                          </div>
+
+                          <div
+                            data-door-glass-auto-preview="true"
+                            className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs"
                           >
-                            Valor do Detalhe de Vidro (R$)
-                          </label>
-                          <input
-                            id="quote-door-glass-detail-cost"
-                            type="text"
-                            inputMode="decimal"
-                            placeholder="Ex: 180,00"
-                            value={doorGlassDetailCostInput}
-                            onChange={(e) =>
-                              setDoorGlassDetailCostInput(
-                                e.target.value.replace(/[^0-9.,]/g, '')
-                              )
-                            }
-                            className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#00A8E8] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
-                          />
+                            {draftItemPreview.hasDoorDetailDimensions ? (
+                              <>
+                                <span className="text-slate-600">
+                                  Vidro do detalhe:{' '}
+                                  <strong className="font-mono text-slate-900">
+                                    {formatAreaM2(
+                                      draftItemPreview.financials.glassMetrics
+                                        .totalBilledAreaM2
+                                    )}
+                                  </strong>{' '}
+                                  ({draftItemPreview.doorDetailSheets}×{' '}
+                                  <span className="font-mono">
+                                    {formatMeters(
+                                      draftItemPreview.financials.glassMetrics
+                                        .billedSheetWidthMeters
+                                    )}{' '}
+                                    ×{' '}
+                                    {formatMeters(
+                                      draftItemPreview.financials.glassMetrics
+                                        .billedSheetHeightMeters
+                                    )}
+                                  </span>
+                                  ) ×{' '}
+                                  <span className="font-mono">
+                                    {formatCurrencyBRL(draftItemPreview.glassPrice)}/m²
+                                  </span>
+                                </span>
+                                <span className="font-mono font-bold text-[#0077A8] tabular-nums">
+                                  {formatCurrencyBRL(
+                                    draftItemPreview.financials.glassCost
+                                  )}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="text-amber-700 text-[11px]">
+                                Preencha largura e altura do vidro do detalhe para calcular o m² automaticamente.
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -2570,7 +2775,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     id="quote-glass-search"
                     label={
                       draftItemPreview.hasDoorGlassDetail
-                        ? 'Tipo de Vidro do Detalhe (opcional)'
+                        ? 'Tipo e Cor do Vidro do Detalhe'
                         : 'Vidro ou Espelho'
                     }
                     value={selectedGlassId}
@@ -2586,6 +2791,12 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                           setDoorGlassDetailCostInput('');
                         } else {
                           setDoorHasGlassDetail(true);
+                          if (doorGlassDetailWidthInput.trim() === '') {
+                            setDoorGlassDetailWidthInput('0,30');
+                          }
+                          if (doorGlassDetailHeightInput.trim() === '') {
+                            setDoorGlassDetailHeightInput('1,80');
+                          }
                         }
                       }
                     }}
@@ -2693,31 +2904,23 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     htmlFor="quote-custom-glass-price-input"
                     className="block text-[11px] font-medium text-slate-700 mb-1"
                   >
-                    Valor do Vidro (R$/m²)
+                    {draftItemPreview.hasDoorGlassDetail
+                      ? 'Valor do Vidro do Detalhe (R$/m²)'
+                      : 'Valor do Vidro (R$/m²)'}
                   </label>
                   <input
                     id="quote-custom-glass-price-input"
                     type="text"
                     inputMode="decimal"
-                    disabled={
-                      draftItemPreview.isNoGlass ||
-                      draftItemPreview.hasDoorGlassDetail
-                    }
+                    disabled={draftItemPreview.isNoGlass}
                     placeholder={
                       draftItemPreview.isNoGlass
                         ? 'Sem vidro (R$ 0,00)'
-                        : draftItemPreview.hasDoorGlassDetail
-                        ? 'Usando Detalhe (R$)'
                         : draftItemPreview.glass
                         ? `Padrão: ${String(draftItemPreview.glass.pricePerM2).replace('.', ',')}`
                         : '0,00'
                     }
-                    value={
-                      draftItemPreview.isNoGlass ||
-                      draftItemPreview.hasDoorGlassDetail
-                        ? ''
-                        : customGlassPrice
-                    }
+                    value={draftItemPreview.isNoGlass ? '' : customGlassPrice}
                     onChange={(e) =>
                       setCustomGlassPrice(e.target.value.replace(/[^0-9.,]/g, ''))
                     }
@@ -3416,12 +3619,16 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                         {formatCurrencyBRL(0)}
                       </span>
                     </div>
-                  ) : draftItemPreview.hasDoorGlassDetail ? (
+                  ) : draftItemPreview.hasDoorGlassDetail &&
+                    !draftItemPreview.hasDoorDetailDimensions ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-slate-800 flex items-center gap-1.5">
                         <Layers className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
                         <span>
-                          Detalhe de Vidro na Porta (valor fixo
+                          Detalhe de Vidro na Porta (
+                          {draftItemPreview.manualGlassCost !== null
+                            ? 'valor fixo'
+                            : 'informe largura e altura do visor'}
                           {draftItemPreview.qty > 1
                             ? ` × ${draftItemPreview.qty} un.`
                             : ''}
@@ -3438,7 +3645,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                         <span className="font-semibold text-slate-800 flex items-center gap-1.5">
                           <Layers className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
                           <span>
-                            Vidro (
+                            {draftItemPreview.hasDoorGlassDetail
+                              ? 'Vidro do Detalhe / Visor ('
+                              : 'Vidro ('}
                             <span className="font-mono">
                               {formatAreaM2(
                                 draftItemPreview.financials.glassMetrics.totalBilledAreaM2
@@ -3456,7 +3665,11 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-500 pl-5">
-                        Arredondamento 5 em 5 cm por folha:{' '}
+                        Arredondamento 5 em 5 cm{' '}
+                        {draftItemPreview.hasDoorGlassDetail
+                          ? 'no visor'
+                          : 'por folha'}
+                        :{' '}
                         {draftItemPreview.financials.glassMetrics.sideBreakdowns.map(
                           (sb, sIdx) => (
                             <span key={sb.sideKey}>
@@ -3697,7 +3910,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                               {item.billedAreaM2 !== undefined &&
                               item.billedAreaM2 > 0 &&
                               !isItemWithoutGlass(item)
-                                ? ` (${formatAreaM2(item.billedAreaM2)})`
+                                ? item.doorSpec?.hasGlassDetail
+                                  ? ` (Visor: ${formatAreaM2(item.billedAreaM2)})`
+                                  : ` (${formatAreaM2(item.billedAreaM2)})`
                                 : ''}
                             </span>
                             {item.floorLevel !== null && item.floorLevel !== undefined && (

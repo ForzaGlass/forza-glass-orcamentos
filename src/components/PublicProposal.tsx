@@ -21,10 +21,16 @@ import {
   Wallet,
   Copy,
   MessageSquare,
+  Star,
+  Heart,
+  Lightbulb,
+  Send,
 } from 'lucide-react';
 import {
   PROJECT_EXECUTION_STAGES,
   type CatalogProduct,
+  type ClientFeedback,
+  type ClientFeedbackCategory,
   type ForzaSettings,
   type GlassType,
   type PartnerBrand,
@@ -56,7 +62,11 @@ import {
   validateCpfOrCnpj,
 } from '../utils/calculations';
 import { createDefaultWarranties } from '../data/seedData';
-import { buildApprovalTeamWhatsAppUrl, formatDateBR } from '../utils/whatsapp';
+import {
+  buildApprovalTeamWhatsAppUrl,
+  buildClientFeedbackWhatsAppUrl,
+  formatDateBR,
+} from '../utils/whatsapp';
 import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 import { BrandMark, ForzaLogo, ProductImage } from './BrandVisuals';
 import { Cortina3DPreview } from './Cortina3DPreview';
@@ -71,7 +81,40 @@ interface PublicProposalProps {
   isAdminPreview?: boolean;
   onExitPreview?: () => void;
   onApproveQuote: (documentNumber: string) => Promise<void>;
+  onSubmitFeedback?: (feedback: ClientFeedback) => Promise<void>;
 }
+
+const FEEDBACK_PROMPTS: Record<ClientFeedbackCategory, string[]> = {
+  elogio: [
+    'O atendimento foi muito atencioso e rápido.',
+    'Gostei muito da apresentação clara e detalhada da proposta.',
+    'A equipe técnica passou muita confiança nas explicações.',
+  ],
+  sugestao: [
+    'Gostaria de sugerir um ajuste de horário ou prazo para a visita/instalação: ',
+    'Tenho uma ideia para o acabamento ou configuração do projeto: ',
+    'Seria ótimo incluir também cotação para outro ambiente da casa: ',
+  ],
+  duvida: [
+    'Qual o prazo exato de instalação após a aprovação da proposta?',
+    'Como funciona a limpeza e manutenção preventiva dos vidros e perfis?',
+    'Preciso confirmar um detalhe sobre o local antes da medição fina: ',
+  ],
+};
+
+const FEEDBACK_RATING_LABELS: Record<number, string> = {
+  5: 'Excelente · Experiência nota 10!',
+  4: 'Muito bom · Atendimento aprovado',
+  3: 'Bom · Podemos melhorar ainda mais',
+  2: 'Regular · Conte o que faltou',
+  1: 'Precisa de atenção · Fale conosco',
+};
+
+const FEEDBACK_CATEGORY_LABELS: Record<ClientFeedbackCategory, string> = {
+  elogio: 'Elogio',
+  sugestao: 'Sugestão',
+  duvida: 'Dúvida',
+};
 
 const InstagramColorIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg
@@ -370,6 +413,7 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
   isAdminPreview = false,
   onExitPreview,
   onApproveQuote,
+  onSubmitFeedback,
 }) => {
   const [showApprovalModal, setShowApprovalModal] = useState(false);
   const [showInstallments, setShowInstallments] = useState(false);
@@ -378,6 +422,18 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const { activeKey: activeFeedbackKey, trigger: triggerVisualFeedback } =
     useActionFeedback(950);
+
+  // Interactive Client Feedback state
+  const [feedbackCategory, setFeedbackCategory] =
+    useState<ClientFeedbackCategory>('elogio');
+  const [feedbackRating, setFeedbackRating] = useState<number>(5);
+  const [feedbackAuthor, setFeedbackAuthor] = useState<string>(quote.clientName || '');
+  const [feedbackMessage, setFeedbackMessage] = useState<string>('');
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState<boolean>(false);
+  const [feedbackError, setFeedbackError] = useState<string>('');
+  const [lastSubmittedFeedback, setLastSubmittedFeedback] =
+    useState<ClientFeedback | null>(null);
+  const feedbackTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const projectWarranties = (
     quote.warranties !== undefined ? quote.warranties : createDefaultWarranties()
@@ -436,6 +492,43 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
       setSubmitting(false);
     }
   };
+
+  const handleFeedbackSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedbackError('');
+    const trimmedMsg = feedbackMessage.trim();
+    if (trimmedMsg.length < 3) {
+      triggerHapticFeedback('danger');
+      setFeedbackError('Escreva pelo menos algumas palavras para enviar sua mensagem.');
+      feedbackTextareaRef.current?.focus();
+      return;
+    }
+
+    const entry: ClientFeedback = {
+      id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      category: feedbackCategory,
+      rating: Math.max(1, Math.min(5, Math.round(feedbackRating))),
+      authorName: feedbackAuthor.trim() || quote.clientName || 'Cliente',
+      message: trimmedMsg,
+      createdAt: new Date().toISOString(),
+      readByAdmin: false,
+    };
+
+    setFeedbackSubmitting(true);
+    try {
+      if (onSubmitFeedback) {
+        await onSubmitFeedback(entry);
+      }
+      triggerHapticFeedback('confirm');
+      triggerVisualFeedback('client-feedback-sent');
+      setLastSubmittedFeedback(entry);
+      setFeedbackMessage('');
+    } finally {
+      setFeedbackSubmitting(false);
+    }
+  };
+
+  const existingFeedbacks = quote.clientFeedbacks ?? [];
 
   const isAlreadyApproved =
     quote.status === 'Aguardando Confirmação' || quote.status === 'Obra Fechada';
@@ -2079,6 +2172,323 @@ export const PublicProposal: React.FC<PublicProposalProps> = ({
                 </p>
               </div>
             </div>
+          </div>
+        </section>
+
+        {/* Interactive Client Feedback Module */}
+        <section
+          data-client-feedback-section="true"
+          className="no-print bg-white border border-slate-200 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12"
+        >
+          <div className="lg:col-span-5 bg-[#111827] text-white p-6 sm:p-8 flex flex-col justify-between gap-6">
+            <div className="space-y-4">
+              <div className="text-xs font-semibold text-[#00A8E8]">
+                Canal Direto · {settings.companyName}
+              </div>
+              <h2 className="font-display text-2xl font-bold tracking-tight leading-snug max-w-md">
+                Elogios, sugestões ou ideias para o seu projeto?
+              </h2>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Sua opinião nos ajuda a entregar um acabamento ainda mais próximo do que você imaginou. Cada recado chega direto para nossa equipe técnica.
+              </p>
+
+              <div className="pt-2 space-y-2">
+                <div className="text-xs font-medium text-slate-300">
+                  Como está sendo sua experiência até aqui?
+                </div>
+                <div
+                  role="group"
+                  aria-label="Avaliação de 1 a 5 estrelas"
+                  className="flex items-center gap-1.5"
+                >
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const active = star <= feedbackRating;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        data-feedback-star={star}
+                        onClick={() => {
+                          triggerHapticFeedback('light');
+                          setFeedbackRating(star);
+                        }}
+                        aria-label={`Avaliar com ${star} ${
+                          star === 1 ? 'estrela' : 'estrelas'
+                        }`}
+                        aria-pressed={feedbackRating === star}
+                        className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
+                          active
+                            ? 'bg-amber-400/15 border-amber-400/50 text-amber-300 hover:scale-105'
+                            : 'bg-slate-800/70 border-slate-700 text-slate-500 hover:text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <Star
+                          className={`w-5 h-5 ${
+                            active ? 'fill-amber-400 text-amber-400' : ''
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div
+                  data-feedback-rating-label="true"
+                  className="text-xs font-medium text-[#00A8E8] tabular-nums"
+                >
+                  {feedbackRating}/5 · {FEEDBACK_RATING_LABELS[feedbackRating]}
+                </div>
+              </div>
+            </div>
+
+            {existingFeedbacks.length > 0 && (
+              <div
+                data-feedback-history="true"
+                className="pt-4 border-t border-slate-800 space-y-2.5"
+              >
+                <div className="text-xs font-semibold text-slate-300">
+                  Mensagens enviadas neste orçamento ({existingFeedbacks.length})
+                </div>
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {existingFeedbacks.slice(0, 4).map((fb) => (
+                    <div
+                      key={fb.id}
+                      data-feedback-history-item={fb.id}
+                      className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <span className="font-semibold text-white truncate">
+                          {fb.authorName || quote.clientName} ·{' '}
+                          <span className="text-[#00A8E8]">
+                            {FEEDBACK_CATEGORY_LABELS[fb.category]}
+                          </span>
+                        </span>
+                        <span className="font-mono text-amber-300 shrink-0 tabular-nums">
+                          {fb.rating}/5 ★
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {fb.message}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-5">
+            <form onSubmit={handleFeedbackSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-slate-700">
+                  Escolha o assunto da mensagem
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Tipo de feedback"
+                  className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200"
+                >
+                  {(
+                    [
+                      {
+                        value: 'elogio',
+                        label: 'Elogio',
+                        icon: <Heart className="w-3.5 h-3.5" />,
+                      },
+                      {
+                        value: 'sugestao',
+                        label: 'Sugestão',
+                        icon: <Lightbulb className="w-3.5 h-3.5" />,
+                      },
+                      {
+                        value: 'duvida',
+                        label: 'Dúvida',
+                        icon: <MessageSquare className="w-3.5 h-3.5" />,
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const isSelected = feedbackCategory === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        data-feedback-category={opt.value}
+                        onClick={() => {
+                          triggerHapticFeedback('light');
+                          setFeedbackCategory(opt.value);
+                        }}
+                        className={`flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[42px] rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          isSelected
+                            ? 'bg-white text-slate-900 shadow-2xs border border-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <span className={isSelected ? 'text-[#00A8E8]' : 'text-slate-400'}>
+                          {opt.icon}
+                        </span>
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-slate-500">
+                  Toque para começar rápido (opcional):
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {FEEDBACK_PROMPTS[feedbackCategory].map((promptText, pIdx) => (
+                    <button
+                      key={`${feedbackCategory}-${pIdx}`}
+                      type="button"
+                      data-feedback-prompt={pIdx}
+                      onClick={() => {
+                        triggerHapticFeedback('light');
+                        setFeedbackError('');
+                        setFeedbackMessage((prev) =>
+                          prev.trim().length > 0
+                            ? `${prev.trim()} ${promptText}`
+                            : promptText
+                        );
+                        requestAnimationFrame(() => {
+                          feedbackTextareaRef.current?.focus();
+                        });
+                      }}
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-cyan-50/50 hover:border-[#00A8E8]/60 text-left text-[11px] leading-snug text-slate-700 transition-colors cursor-pointer"
+                    >
+                      {promptText}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="proposal-feedback-author"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Seu nome
+                  </label>
+                  <input
+                    id="proposal-feedback-author"
+                    type="text"
+                    value={feedbackAuthor}
+                    onChange={(e) => setFeedbackAuthor(e.target.value)}
+                    placeholder="Como prefere ser chamado"
+                    className="w-full px-3 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                  />
+                </div>
+                <div className="sm:col-span-7 flex items-end justify-between sm:justify-end">
+                  <span className="text-[11px] text-slate-500 tabular-nums">
+                    {feedbackMessage.length}/500 caracteres
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="proposal-feedback-message"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Escreva seu elogio, sugestão ou recado *
+                </label>
+                <textarea
+                  ref={feedbackTextareaRef}
+                  id="proposal-feedback-message"
+                  rows={3}
+                  maxLength={500}
+                  value={feedbackMessage}
+                  onChange={(e) => {
+                    setFeedbackError('');
+                    setFeedbackMessage(e.target.value);
+                  }}
+                  placeholder={
+                    feedbackCategory === 'elogio'
+                      ? 'Conte o que você mais gostou no atendimento ou na proposta...'
+                      : feedbackCategory === 'sugestao'
+                      ? 'Compartilhe uma sugestão para deixarmos o projeto perfeito para você...'
+                      : 'Escreva sua dúvida sobre medidas, prazos ou instalação...'
+                  }
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00A8E8] resize-y"
+                />
+              </div>
+
+              {feedbackError && (
+                <p
+                  role="alert"
+                  className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2"
+                >
+                  {feedbackError}
+                </p>
+              )}
+
+              {lastSubmittedFeedback && (
+                <div
+                  data-feedback-success-banner="true"
+                  className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 text-xs text-emerald-900">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="block">
+                        Mensagem enviada para a {settings.companyName}!
+                      </strong>
+                      <span className="text-emerald-800">
+                        Obrigado pelo seu retorno. Nossa equipe já consegue visualizar seu comentário.
+                      </span>
+                    </div>
+                  </div>
+                  <a
+                    href={buildClientFeedbackWhatsAppUrl(
+                      quote,
+                      lastSubmittedFeedback,
+                      settings
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-feedback-whatsapp-link="true"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-emerald-300 hover:border-emerald-500 text-xs font-semibold text-emerald-800 whitespace-nowrap shrink-0"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Enviar também no WhatsApp</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] text-slate-500">
+                  Atendimento oficial Forza Glass · Resposta rápida
+                </span>
+                <button
+                  id="proposal-feedback-submit"
+                  type="submit"
+                  disabled={feedbackSubmitting}
+                  className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[46px] rounded-xl text-sm font-bold text-white transition-colors cursor-pointer whitespace-nowrap ${
+                    activeFeedbackKey === 'client-feedback-sent'
+                      ? 'bg-emerald-600'
+                      : 'bg-[#00A8E8] hover:bg-[#0284C7]'
+                  }`}
+                >
+                  {feedbackSubmitting ? (
+                    <span>Enviando...</span>
+                  ) : activeFeedbackKey === 'client-feedback-sent' ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>Mensagem Recebida!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      <span>Enviar para a Forza Glass</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </section>
       </main>

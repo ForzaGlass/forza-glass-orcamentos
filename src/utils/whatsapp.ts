@@ -1,4 +1,4 @@
-import type { ForzaSettings, Quote } from '../types/forza';
+import type { ClientFeedback, ForzaSettings, Quote } from '../types/forza';
 import {
   evaluateCurtainGlassRecommendation,
   formatCurrencyBRL,
@@ -193,11 +193,17 @@ export function buildInternalSummaryText(quote: Quote, settings: ForzaSettings):
           : item.doorSpec.openingSystem === 'dobradicas'
           ? 'Em Alumínio (Dobradiças)'
           : 'Deslizante';
-      lines.push(
-        `   Porta: ${matLabel} · ${openLabel}${
-          item.doorSpec.hasGlassDetail ? ' (com detalhe em vidro)' : ''
-        }`
-      );
+      const visorNote =
+        item.doorSpec.hasGlassDetail &&
+        (item.doorSpec.glassDetailWidthMeters ?? 0) > 0 &&
+        (item.doorSpec.glassDetailHeightMeters ?? 0) > 0
+          ? ` (Visor: ${formatMeters(item.doorSpec.glassDetailWidthMeters!)} × ${formatMeters(
+              item.doorSpec.glassDetailHeightMeters!
+            )})`
+          : item.doorSpec.hasGlassDetail
+          ? ' (com detalhe em vidro)'
+          : '';
+      lines.push(`   Porta: ${matLabel} · ${openLabel}${visorNote}`);
     }
     if (item.glassCurtainConfig) {
       const curtainSides = resolveGlassCurtainSummary(item.glassCurtainConfig)
@@ -434,6 +440,50 @@ export function buildClientRegistrationTeamNotifyUrl(
     buildClientRegistrationNotifyMessage(quote, settings)
   );
   return `https://wa.me/${teamPhone}?text=${text}`;
+}
+
+export function buildClientFeedbackWhatsAppUrl(
+  quote: Pick<Quote, 'quoteNumber' | 'clientName'>,
+  feedback: Pick<ClientFeedback, 'category' | 'rating' | 'authorName' | 'message'>,
+  settings: ForzaSettings
+): string {
+  const teamPhone = normalizeWhatsAppBrazil(
+    settings.whatsappTeam || COMPANY_WHATSAPP_FALLBACK
+  );
+  const categoryLabel =
+    feedback.category === 'elogio'
+      ? 'Elogio'
+      : feedback.category === 'sugestao'
+      ? 'Sugestão'
+      : 'Dúvida';
+  const lines = [
+    `Olá, equipe *${settings.companyName}*! Enviei um feedback sobre a proposta *${quote.quoteNumber}*:`,
+    '',
+    `*Tipo:* ${categoryLabel} (${feedback.rating}/5)`,
+    `*Nome:* ${feedback.authorName || quote.clientName}`,
+    `*Mensagem:* "${feedback.message}"`,
+  ];
+  return `https://wa.me/${teamPhone}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+export function buildAdminFeedbackReplyWhatsAppUrl(
+  quote: Pick<Quote, 'quoteNumber' | 'clientName' | 'clientPhone'>,
+  feedback: Pick<ClientFeedback, 'category' | 'authorName'>,
+  settings: ForzaSettings
+): string {
+  const phone = normalizeWhatsAppBrazil(quote.clientPhone || '');
+  const categoryWord =
+    feedback.category === 'elogio'
+      ? 'pelo seu elogio'
+      : feedback.category === 'sugestao'
+      ? 'pela sua sugestão'
+      : 'pela sua mensagem';
+  const lines = [
+    `Olá, ${feedback.authorName || quote.clientName}! Tudo bem?`,
+    `Aqui é da equipe *${settings.companyName}*. Muito obrigado ${categoryWord} na proposta *${quote.quoteNumber}*!`,
+  ];
+  const encoded = encodeURIComponent(lines.join('\n'));
+  return phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
 export function formatDateBR(isoDate: string): string {

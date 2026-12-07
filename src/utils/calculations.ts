@@ -782,6 +782,11 @@ export function calculateItemFinancials(item: {
   glassPricePerM2: number;
   manualGlassCost?: number | null;
   noGlass?: boolean;
+  glassDimensionsOverride?: {
+    widthMeters: number;
+    heightMeters: number;
+    sheetCount?: number;
+  } | null;
   manualKitCost?: number | null;
   extraMaterialCost: number;
   manualTotalCost?: number | null;
@@ -800,19 +805,34 @@ export function calculateItemFinancials(item: {
   isManualGlassOverride: boolean;
   glassMetrics: TemperedGlassMetrics;
 } {
+  const hasDimensionOverride = Boolean(item.glassDimensionsOverride);
   const hasManualGlass =
+    !hasDimensionOverride &&
     item.manualGlassCost !== null &&
     item.manualGlassCost !== undefined &&
     Number.isFinite(item.manualGlassCost) &&
     item.manualGlassCost >= 0;
 
+  const effectiveGlassWidth = item.glassDimensionsOverride
+    ? item.glassDimensionsOverride.widthMeters
+    : item.widthMeters;
+  const effectiveGlassHeight = item.glassDimensionsOverride
+    ? item.glassDimensionsOverride.heightMeters
+    : item.heightMeters;
+  const effectiveGlassSheets = item.glassDimensionsOverride
+    ? Math.max(1, Math.round(item.glassDimensionsOverride.sheetCount || 1))
+    : item.sheetCount;
+  const effectiveGlassCurtain = item.glassDimensionsOverride
+    ? null
+    : item.glassCurtainConfig;
+
   const rawGlassMetrics = calculateTemperedGlassMetrics({
-    widthMeters: item.widthMeters,
-    heightMeters: item.heightMeters,
-    sheetCount: item.sheetCount,
+    widthMeters: effectiveGlassWidth,
+    heightMeters: effectiveGlassHeight,
+    sheetCount: effectiveGlassSheets,
     quantity: item.quantity,
     glassPricePerM2: item.noGlass || hasManualGlass ? 0 : item.glassPricePerM2,
-    glassCurtainConfig: item.glassCurtainConfig,
+    glassCurtainConfig: effectiveGlassCurtain,
   });
   const qty = rawGlassMetrics.quantity;
   const effectiveGlassCost = item.noGlass
@@ -1017,13 +1037,25 @@ export function calculateQuoteFinancials(params: {
   const totalBilledAreaM2 = roundAreaM2(
     params.items.reduce((sum, item) => {
       if (item.billedAreaM2 !== undefined) return sum + item.billedAreaM2;
+      if (isItemWithoutGlass(item)) return sum;
+      const hasDoorDetailDims =
+        item.doorSpec?.material === 'aluminio' &&
+        item.doorSpec?.hasGlassDetail &&
+        (item.doorSpec.glassDetailWidthMeters ?? 0) > 0 &&
+        (item.doorSpec.glassDetailHeightMeters ?? 0) > 0;
       const metrics = calculateTemperedGlassMetrics({
-        widthMeters: item.widthMeters,
-        heightMeters: item.heightMeters,
-        sheetCount: item.sheetCount,
+        widthMeters: hasDoorDetailDims
+          ? item.doorSpec!.glassDetailWidthMeters!
+          : item.widthMeters,
+        heightMeters: hasDoorDetailDims
+          ? item.doorSpec!.glassDetailHeightMeters!
+          : item.heightMeters,
+        sheetCount: hasDoorDetailDims
+          ? item.doorSpec!.glassDetailSheetCount ?? 1
+          : item.sheetCount,
         quantity: item.quantity,
         glassPricePerM2: item.glassPricePerM2,
-        glassCurtainConfig: item.glassCurtainConfig,
+        glassCurtainConfig: hasDoorDetailDims ? null : item.glassCurtainConfig,
       });
       return sum + metrics.totalBilledAreaM2;
     }, 0)
@@ -1912,10 +1944,18 @@ export function formatDoorSpecSummary(doorSpec?: DoorSpec | null): string {
       : doorSpec.openingSystem === 'dobradicas'
       ? 'Em Alumínio (Dobradiças)'
       : 'Deslizante';
-  const detailSuffix =
-    doorSpec.material === 'aluminio' && doorSpec.hasGlassDetail
-      ? ' · c/ Detalhe em Vidro'
-      : '';
+  let detailSuffix = '';
+  if (doorSpec.material === 'aluminio' && doorSpec.hasGlassDetail) {
+    const dw = doorSpec.glassDetailWidthMeters ?? 0;
+    const dh = doorSpec.glassDetailHeightMeters ?? 0;
+    const ds = Math.max(1, Math.round(doorSpec.glassDetailSheetCount ?? 1));
+    if (dw > 0 && dh > 0) {
+      const sheetNote = ds > 1 ? ` (${ds} vidros)` : '';
+      detailSuffix = ` · Visor ${formatMeters(dw)} × ${formatMeters(dh)}${sheetNote}`;
+    } else {
+      detailSuffix = ' · c/ Detalhe em Vidro';
+    }
+  }
   return `${materialLabel} · ${openingLabel}${detailSuffix}`;
 }
 

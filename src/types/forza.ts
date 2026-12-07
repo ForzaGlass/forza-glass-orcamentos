@@ -201,7 +201,22 @@ export interface DoorSpec {
   material: DoorMaterialType;
   openingSystem: DoorOpeningSystem;
   hasGlassDetail?: boolean;
+  glassDetailWidthMeters?: number;
+  glassDetailHeightMeters?: number;
+  glassDetailSheetCount?: number;
   glassDetailCost?: number;
+}
+
+export type ClientFeedbackCategory = 'elogio' | 'sugestao' | 'duvida';
+
+export interface ClientFeedback {
+  id: string;
+  category: ClientFeedbackCategory;
+  rating: number;
+  authorName: string;
+  message: string;
+  createdAt: string;
+  readByAdmin?: boolean;
 }
 
 export interface QuoteItem {
@@ -384,6 +399,7 @@ export interface Quote {
   interestedItems?: string[];
   preferredVisitPeriod?: string;
   leadPhotos?: string[];
+  clientFeedbacks?: ClientFeedback[];
   createdAt: string;
   updatedAt: string;
 }

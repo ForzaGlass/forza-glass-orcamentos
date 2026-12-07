@@ -1603,6 +1603,108 @@ test('formatDoorSpecSummary and isItemWithoutGlass handle aluminum and glass doo
   );
 });
 
+test('calculateItemFinancials computes door visor glass from its own dimensions with 5cm rounding', () => {
+  const zeroBarPlan = calculateBarCutPlan({
+    widthMeters: 0.9,
+    allow3m: false,
+    cost3m: 0,
+    allow6m: false,
+    cost6m: 0,
+  });
 
+  // Door 0.90 x 2.10 with aluminum cost 850, but glass detail is 0.28 x 1.80 -> rounds width 0.28 -> 0.30 => 0.30 * 1.80 = 0.54 m2
+  const visorDoor = calculateItemFinancials({
+    widthMeters: 0.9,
+    heightMeters: 2.1,
+    sheetCount: 1,
+    quantity: 1,
+    glassPricePerM2: 268,
+    manualKitCost: 850,
+    extraMaterialCost: 0,
+    cutPlan: zeroBarPlan,
+    glassDimensionsOverride: {
+      widthMeters: 0.28,
+      heightMeters: 1.8,
+      sheetCount: 1,
+    },
+  });
 
+  assert.equal(visorDoor.glassMetrics.billedSheetWidthMeters, 0.3);
+  assert.equal(visorDoor.glassMetrics.billedSheetHeightMeters, 1.8);
+  assert.equal(visorDoor.glassMetrics.totalBilledAreaM2, 0.54);
+  assert.equal(visorDoor.glassCost, roundCurrency(0.54 * 268));
+  assert.equal(visorDoor.kitCost, 850);
+  assert.equal(visorDoor.totalItemCost, roundCurrency(0.54 * 268 + 850));
+  assert.equal(visorDoor.isManualGlassOverride, false);
 
+  assert.equal(
+    formatDoorSpecSummary({
+      material: 'aluminio',
+      openingSystem: 'dobradicas',
+      hasGlassDetail: true,
+      glassDetailWidthMeters: 0.28,
+      glassDetailHeightMeters: 1.8,
+      glassDetailSheetCount: 1,
+    }),
+    'Porta de Alumínio · Com Dobradiças · Visor 0,28m × 1,80m'
+  );
+  assert.equal(
+    formatDoorSpecSummary({
+      material: 'aluminio',
+      openingSystem: 'deslizante',
+      hasGlassDetail: true,
+      glassDetailWidthMeters: 0.25,
+      glassDetailHeightMeters: 1.5,
+      glassDetailSheetCount: 2,
+    }),
+    'Porta de Alumínio · Deslizante · Visor 0,25m × 1,50m (2 vidros)'
+  );
+});
+
+test('client feedback WhatsApp URLs route client feedback to company 21 99713-9312 and admin reply to client phone', async () => {
+  const {
+    buildClientFeedbackWhatsAppUrl,
+    buildAdminFeedbackReplyWhatsAppUrl,
+  } = await import('./whatsapp.ts');
+
+  const settings = {
+    companyName: 'Forza Glass',
+    slogan: 'Seu Projeto, Nossa Missão',
+    logoUrl: '',
+    accessPin: '1234',
+    whatsappTeam: '021 997139312',
+    instagramUrl: '',
+    defaultValidityDays: 10,
+    institutionalStory: '',
+    artCost: 103,
+    helperDailyRate: 180,
+    fuelCost: 80,
+    insumosPercent: 5,
+    infinitePayRates: defaultRates,
+  } as ForzaSettings;
+
+  const clientUrl = buildClientFeedbackWhatsAppUrl(
+    { quoteNumber: 'FZ-2026-88', clientName: 'Carlos Eduardo' },
+    {
+      category: 'sugestao',
+      rating: 5,
+      authorName: 'Carlos Eduardo',
+      message: 'Poderiam instalar no período da manhã?',
+    },
+    settings
+  );
+  assert.ok(clientUrl.startsWith('https://wa.me/5521997139312?text='));
+  assert.ok(decodeURIComponent(clientUrl).includes('Sugestão (5/5)'));
+
+  const replyUrl = buildAdminFeedbackReplyWhatsAppUrl(
+    {
+      quoteNumber: 'FZ-2026-88',
+      clientName: 'Carlos Eduardo',
+      clientPhone: '(21) 97777-8888',
+    },
+    { category: 'sugestao', authorName: 'Carlos Eduardo' },
+    settings
+  );
+  assert.ok(replyUrl.startsWith('https://wa.me/5521977778888?text='));
+  assert.ok(decodeURIComponent(replyUrl).includes('pela sua sugestão'));
+});

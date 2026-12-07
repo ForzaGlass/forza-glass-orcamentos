@@ -9,6 +9,7 @@ import {
 } from '../data/seedData';
 import type {
   CatalogProduct,
+  ClientFeedback,
   ClientRecord,
   FinishColor,
   ForzaSettings,
@@ -518,6 +519,9 @@ export async function loadAllForzaData(): Promise<{
               (s) => typeof s === 'string' && s.length > 0
             )
           : undefined,
+        clientFeedbacks: Array.isArray(pricingExtra.projectClientFeedbacks)
+          ? (pricingExtra.projectClientFeedbacks as ClientFeedback[])
+          : undefined,
         createdAt: r.created_at ?? new Date().toISOString(),
         updatedAt: r.updated_at ?? new Date().toISOString(),
       };
@@ -980,6 +984,9 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
       ...(quote.leadPhotos && quote.leadPhotos.length > 0
         ? { projectLeadPhotos: quote.leadPhotos }
         : {}),
+      ...(quote.clientFeedbacks && quote.clientFeedbacks.length > 0
+        ? { projectClientFeedbacks: quote.clientFeedbacks }
+        : {}),
     };
     const payload = {
       id: quote.id,
@@ -1204,6 +1211,9 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
           typeof pricingExtra.projectGroupIdenticalProducts === 'boolean'
             ? Boolean(pricingExtra.projectGroupIdenticalProducts)
             : true,
+        clientFeedbacks: Array.isArray(pricingExtra.projectClientFeedbacks)
+          ? (pricingExtra.projectClientFeedbacks as ClientFeedback[])
+          : undefined,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
