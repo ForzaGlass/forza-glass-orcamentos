@@ -121,6 +121,7 @@ export interface CatalogProduct {
   brandId: string | null;
   photoUrl: string;
   detailPhotos?: string[];
+  videoUrl?: string;
   technicalDifferentials: string;
   allow3m: boolean;
   cost3m: number;
@@ -237,6 +238,7 @@ export interface QuoteItem {
   brandCertificationSeal: string;
   photoUrl: string;
   detailPhotos?: string[];
+  videoUrl?: string;
   technicalDifferentials: string;
   colorName: string;
   glassTypeId: string | null;

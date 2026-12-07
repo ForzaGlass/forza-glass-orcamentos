@@ -254,3 +254,84 @@ function compressImageToDataUrl(file: File, maxDimension: number): Promise<strin
     reader.readAsDataURL(file);
   });
 }
+
+const MAX_REMOTE_VIDEO_BYTES = 35 * 1024 * 1024;
+const MAX_LOCAL_VIDEO_BYTES = 6 * 1024 * 1024;
+
+/**
+ * Validates and uploads a product demonstration video (MP4/WebM/MOV) to Supabase Storage,
+ * falling back to Data URL when offline for videos up to 6 MB.
+ */
+export async function uploadVideoAsset(
+  file: File,
+  folder: 'products' = 'products'
+): Promise<string> {
+  const isVideoMime =
+    file.type.startsWith('video/') ||
+    /\.(mp4|webm|mov|m4v|ogg)$/i.test(file.name);
+  if (!isVideoMime) {
+    throw new Error(
+      'Formato inválido. Selecione um vídeo MP4, WebM ou MOV.'
+    );
+  }
+  if (file.size > MAX_REMOTE_VIDEO_BYTES) {
+    throw new Error(
+      'Vídeo muito grande (máximo 35 MB). Compacte o vídeo ou cole o link do YouTube.'
+    );
+  }
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const extMatch = file.name.toLowerCase().match(/\.(mp4|webm|mov|m4v|ogg)$/);
+      const ext = extMatch
+        ? extMatch[1]
+        : file.type.includes('webm')
+        ? 'webm'
+        : file.type.includes('quicktime')
+        ? 'mov'
+        : 'mp4';
+      const filePath = `${folder}/video-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)}.${ext}`;
+      const { error } = await client.storage
+        .from('forza-assets')
+        .upload(filePath, file, {
+          upsert: true,
+          contentType: file.type || `video/${ext}`,
+        });
+
+      if (!error) {
+        const { data } = client.storage
+          .from('forza-assets')
+          .getPublicUrl(filePath);
+        if (data?.publicUrl) {
+          return data.publicUrl;
+        }
+      }
+    } catch {
+      // Fall through to local fallback check
+    }
+  }
+
+  if (file.size > MAX_LOCAL_VIDEO_BYTES) {
+    throw new Error(
+      'Sem armazenamento na nuvem, vídeos locais são limitados a 6 MB. Use um vídeo menor ou cole um link (YouTube/MP4).'
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo de vídeo.'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!result) {
+        reject(new Error('Arquivo de vídeo vazio.'));
+        return;
+      }
+      resolve(result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+

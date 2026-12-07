@@ -365,6 +365,7 @@ export async function loadAllForzaData(): Promise<{
               detailPhotos: Array.isArray(r.detail_photos)
                 ? r.detail_photos.filter(Boolean).slice(0, 2)
                 : [],
+              videoUrl: r.video_url ?? '',
               technicalDifferentials: r.technical_differentials ?? '',
               allow3m: Boolean(r.allow_3m),
               cost3m: Number(r.cost_3m ?? 0),
@@ -679,6 +680,7 @@ export async function upsertProductToStore(product: CatalogProduct): Promise<voi
       brand_id: product.brandId,
       photo_url: product.photoUrl,
       detail_photos: cleanDetails,
+      video_url: product.videoUrl ?? '',
       technical_differentials: product.technicalDifferentials,
       allow_3m: product.allow3m,
       cost_3m: product.cost3m,
@@ -693,18 +695,21 @@ export async function upsertProductToStore(product: CatalogProduct): Promise<voi
       if (
         msg.includes('is_raw_unpainted') ||
         msg.includes('is_premium') ||
-        msg.includes('detail_photos')
+        msg.includes('detail_photos') ||
+        msg.includes('video_url')
       ) {
         const fallbackPayload = { ...payload } as Record<string, unknown>;
         if (msg.includes('is_raw_unpainted')) delete fallbackPayload.is_raw_unpainted;
         if (msg.includes('is_premium')) delete fallbackPayload.is_premium;
         if (msg.includes('detail_photos')) delete fallbackPayload.detail_photos;
+        if (msg.includes('video_url')) delete fallbackPayload.video_url;
         const retry = await client.from('catalog_products').upsert(fallbackPayload);
         if (retry.error) {
           const {
             is_raw_unpainted: _omitRaw,
             is_premium: _omitPrem,
             detail_photos: _omitDet,
+            video_url: _omitVid,
             ...minimalPayload
           } = payload;
           await client.from('catalog_products').upsert(minimalPayload);
@@ -1292,6 +1297,7 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
                 detailPhotos: Array.isArray(p.detail_photos)
                   ? p.detail_photos.filter(Boolean).slice(0, 2)
                   : [],
+                videoUrl: p.video_url ?? '',
                 technicalDifferentials: p.technical_differentials ?? '',
                 allow3m: Boolean(p.allow_3m),
                 cost3m: Number(p.cost_3m ?? 0),

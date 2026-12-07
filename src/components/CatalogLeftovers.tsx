@@ -14,6 +14,7 @@ import {
   Paintbrush,
   Images,
   X,
+  Video,
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
@@ -28,9 +29,11 @@ import {
   formatCurrencyBRL,
   formatMeters,
   isPremiumPartnerBrand,
+  normalizeVideoUrl,
+  parseVideoSource,
 } from '../utils/calculations';
 import { filterCatalogProducts, filterGlassTypes } from '../utils/search';
-import { uploadImageAsset } from '../services/supabaseClient';
+import { uploadImageAsset, uploadVideoAsset } from '../services/supabaseClient';
 import { triggerHapticFeedback, useActionFeedback } from '../utils/haptics';
 import { ConfirmDeleteModal, useDeleteConfirmation } from './ConfirmDeleteModal';
 import { BrandMark, ProductImage } from './BrandVisuals';
@@ -101,6 +104,8 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
   const [prodBrandId, setProdBrandId] = useState<string>('');
   const [prodPhoto, setProdPhoto] = useState('');
   const [prodDetailPhotos, setProdDetailPhotos] = useState<string[]>(['', '']);
+  const [prodVideo, setProdVideo] = useState('');
+  const [prodVideoError, setProdVideoError] = useState('');
   const [prodDiff, setProdDiff] = useState('');
   const [prodAllow3m, setProdAllow3m] = useState(true);
   const [prodCost3m, setProdCost3m] = useState('250');
@@ -165,6 +170,8 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
     setProdBrandId('');
     setProdPhoto('');
     setProdDetailPhotos(['', '']);
+    setProdVideo('');
+    setProdVideoError('');
     setProdDiff('');
     setProdAllow3m(true);
     setProdCost3m('250');
@@ -183,6 +190,8 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
     setProdBrandId(p.brandId ?? '');
     setProdPhoto(p.photoUrl);
     setProdDetailPhotos([details[0] ?? '', details[1] ?? '']);
+    setProdVideo(p.videoUrl ?? '');
+    setProdVideoError('');
     setProdDiff(p.technicalDifferentials);
     setProdAllow3m(p.allow3m);
     setProdCost3m(String(p.cost3m));
@@ -202,6 +211,7 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
       brandId: prodBrandId || null,
       photoUrl: prodPhoto,
       detailPhotos: prodDetailPhotos.map((u) => u.trim()).filter(Boolean).slice(0, 2),
+      videoUrl: normalizeVideoUrl(prodVideo) || undefined,
       technicalDifferentials: prodDiff.trim(),
       allow3m: prodAllow3m,
       cost3m: Math.max(0, Number(prodCost3m) || 0),
@@ -234,6 +244,25 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
     try {
       const url = await uploadImageAsset(file, folder);
       onUrl(url);
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const handleProductVideoUpload = async (file?: File) => {
+    if (!file) return;
+    setProdVideoError('');
+    setUploadingKey('products-video');
+    try {
+      const url = await uploadVideoAsset(file, 'products');
+      setProdVideo(url);
+      triggerHapticFeedback('confirm');
+    } catch (err) {
+      setProdVideoError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível processar o vídeo.'
+      );
     } finally {
       setUploadingKey(null);
     }
@@ -599,6 +628,85 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                   );
                 })}
               </div>
+
+              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                    <Video className="w-3.5 h-3.5 text-[#00A8E8]" />
+                    <span>Vídeo do Produto (Opcional)</span>
+                  </span>
+                  {prodVideo.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProdVideo('');
+                        setProdVideoError('');
+                      }}
+                      className="text-[11px] text-rose-600 hover:text-rose-700 cursor-pointer"
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
+                {prodVideoError && (
+                  <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                    {prodVideoError}
+                  </p>
+                )}
+                {(() => {
+                  const parsed = parseVideoSource(prodVideo);
+                  if (parsed.kind === 'none') return null;
+                  return parsed.kind === 'direct' ? (
+                    <video
+                      src={parsed.url}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full max-h-36 rounded-lg bg-slate-950 border border-slate-200"
+                    />
+                  ) : (
+                    <iframe
+                      src={parsed.embedUrl}
+                      title="Vídeo do Produto"
+                      className="w-full h-36 rounded-lg border border-slate-200"
+                      allowFullScreen
+                    />
+                  );
+                })()}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <label className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 bg-white hover:border-[#00A8E8] text-[11px] font-medium text-slate-700 cursor-pointer shrink-0">
+                    <Video className="w-3 h-3 text-[#00A8E8] shrink-0" />
+                    <span>
+                      {uploadingKey === 'products-video'
+                        ? 'Enviando...'
+                        : prodVideo.trim()
+                        ? 'Trocar vídeo'
+                        : 'Enviar vídeo'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,video/*"
+                      aria-label="Enviar Vídeo do Produto"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        void handleProductVideoUpload(file);
+                      }}
+                    />
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="Ou cole o link do vídeo (YouTube / MP4)"
+                    value={prodVideo}
+                    onChange={(e) => {
+                      setProdVideo(e.target.value);
+                      setProdVideoError('');
+                    }}
+                    className="flex-1 min-h-[36px] px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                  />
+                </div>
+              </div>
             </div>
 
             <div>
@@ -763,13 +871,23 @@ export const CatalogLeftovers: React.FC<CatalogLeftoversProps> = ({
                           alt={product.name}
                           className="w-full h-40"
                         />
-                        {totalPhotos > 1 && (
-                          <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-slate-900/80 text-white text-[10px] font-medium inline-flex items-center gap-1">
-                            <Images className="w-3 h-3 text-[#00A8E8]" />
-                            <span>
-                              {totalPhotos} fotos (+{detailCount}{' '}
-                              {detailCount === 1 ? 'detalhe' : 'detalhes'})
-                            </span>
+                        {(totalPhotos > 1 || Boolean(product.videoUrl)) && (
+                          <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-slate-900/80 text-white text-[10px] font-medium inline-flex items-center gap-1.5">
+                            {totalPhotos > 1 && (
+                              <span className="inline-flex items-center gap-1">
+                                <Images className="w-3 h-3 text-[#00A8E8]" />
+                                <span>
+                                  {totalPhotos} fotos (+{detailCount}{' '}
+                                  {detailCount === 1 ? 'detalhe' : 'detalhes'})
+                                </span>
+                              </span>
+                            )}
+                            {Boolean(product.videoUrl) && (
+                              <span className="inline-flex items-center gap-1">
+                                <Video className="w-3 h-3 text-[#00A8E8]" />
+                                <span>Vídeo</span>
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>

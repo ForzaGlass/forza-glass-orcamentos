@@ -1403,6 +1403,103 @@ export function normalizeQuoteItemPhotos(
   };
 }
 
+export interface ParsedVideoSource {
+  kind: 'none' | 'youtube' | 'vimeo' | 'direct';
+  url: string;
+  embedUrl?: string;
+  label: string;
+}
+
+export function normalizeVideoUrl(rawUrl?: string | null): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^data:video\/[a-z0-9.+-]+;base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+export function resolveItemVideoUrl(
+  item: Pick<QuoteItem, 'productId' | 'videoUrl'>,
+  products: CatalogProduct[] = []
+): string {
+  const direct = normalizeVideoUrl(item.videoUrl);
+  if (direct) return direct;
+  const linkedProduct = item.productId
+    ? products.find((p) => p.id === item.productId)
+    : undefined;
+  return normalizeVideoUrl(linkedProduct?.videoUrl);
+}
+
+export function parseVideoSource(rawUrl?: string | null): ParsedVideoSource {
+  const safeUrl = normalizeVideoUrl(rawUrl);
+  if (!safeUrl) {
+    return { kind: 'none', url: '', label: '' };
+  }
+  if (/^data:video\//i.test(safeUrl)) {
+    return {
+      kind: 'direct',
+      url: safeUrl,
+      label: 'Vídeo Demonstrativo',
+    };
+  }
+  try {
+    const parsed = new URL(safeUrl);
+    const host = parsed.hostname.toLowerCase();
+
+    // YouTube watch, youtu.be, shorts, embed
+    if (host.includes('youtube.com') || host === 'youtu.be') {
+      let videoId = '';
+      if (host === 'youtu.be') {
+        videoId = parsed.pathname.replace(/^\/+/, '').split('/')[0] ?? '';
+      } else if (parsed.pathname.startsWith('/shorts/')) {
+        videoId = parsed.pathname.split('/')[2] ?? '';
+      } else if (parsed.pathname.startsWith('/embed/')) {
+        videoId = parsed.pathname.split('/')[2] ?? '';
+      } else {
+        videoId = parsed.searchParams.get('v') ?? '';
+      }
+      if (/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+        return {
+          kind: 'youtube',
+          url: safeUrl,
+          embedUrl: `https://www.youtube.com/embed/${videoId}?rel=0`,
+          label: 'Vídeo YouTube',
+        };
+      }
+    }
+
+    // Vimeo
+    if (host.includes('vimeo.com')) {
+      const match = parsed.pathname.match(/\/(?:video\/)?(\d{5,15})/);
+      if (match?.[1]) {
+        return {
+          kind: 'vimeo',
+          url: safeUrl,
+          embedUrl: `https://player.vimeo.com/video/${match[1]}`,
+          label: 'Vídeo Vimeo',
+        };
+      }
+    }
+
+    return {
+      kind: 'direct',
+      url: safeUrl,
+      label: 'Vídeo Demonstrativo',
+    };
+  } catch {
+    return { kind: 'none', url: '', label: '' };
+  }
+}
+
 const ESSENTIAL_FINISH_COLORS: FinishColor[] = [
   { id: 'col-preto', name: 'Preto Fosco', hexCode: '#18181B' },
   { id: 'col-branco', name: 'Branco', hexCode: '#F8FAFC' },

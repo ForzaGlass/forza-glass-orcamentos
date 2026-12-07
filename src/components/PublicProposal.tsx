@@ -25,6 +25,8 @@ import {
   Heart,
   Lightbulb,
   Send,
+  Video,
+  Play,
 } from 'lucide-react';
 import {
   PROJECT_EXECUTION_STAGES,
@@ -53,11 +55,13 @@ import {
   isItemWithoutGlass,
   isPremiumPartnerBrand,
   parseTechnicalBullets,
+  parseVideoSource,
   resolveApprovalTimelineSteps,
   resolveEffectiveExecutionStage,
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
+  resolveItemVideoUrl,
   roundCurrency,
   validateCpfOrCnpj,
 } from '../utils/calculations';
@@ -169,11 +173,17 @@ const ProposalItemGallery: React.FC<ProposalItemGalleryProps> = ({
   isPremium,
 }) => {
   const photos = resolveItemGalleryPhotos(item, products);
+  const videoUrl = resolveItemVideoUrl(item, products);
+  const videoSource = parseVideoSource(videoUrl);
+  const hasVideo = videoSource.kind !== 'none';
+
   const [activeIdx, setActiveIdx] = useState(0);
+  const [showingVideo, setShowingVideo] = useState(false);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
 
   const safeIdx = activeIdx < photos.length ? activeIdx : 0;
   const activePhoto = photos[safeIdx];
+  const isVideoActive = hasVideo && (photos.length === 0 || showingVideo);
 
   React.useEffect(() => {
     if (lightboxIdx === null) return;
@@ -192,7 +202,7 @@ const ProposalItemGallery: React.FC<ProposalItemGalleryProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [lightboxIdx, photos.length]);
 
-  if (photos.length === 0) {
+  if (photos.length === 0 && !hasVideo) {
     return (
       <ProductImage
         src=""
@@ -215,42 +225,74 @@ const ProposalItemGallery: React.FC<ProposalItemGalleryProps> = ({
       }`}
     >
       <div className="relative flex-1 min-h-[210px] overflow-hidden group">
-        <button
-          type="button"
-          onClick={() => setLightboxIdx(safeIdx)}
-          aria-label={`Ampliar ${activePhoto.label} de ${item.productName}`}
-          className="block w-full h-full text-left cursor-zoom-in focus:outline-none"
-        >
-          <ProductImage
-            key={activePhoto.url}
-            src={activePhoto.url}
-            alt={`${item.productName} — ${activePhoto.label}`}
-            className={
+        {isVideoActive ? (
+          <div
+            data-proposal-video-player="true"
+            className={`w-full bg-slate-950 flex items-center justify-center ${
               isPremium
-                ? 'w-full h-64 sm:h-72 md:h-full min-h-[250px]'
-                : 'w-full h-48 md:h-full min-h-[175px]'
-            }
-          />
-        </button>
-
-        {photos.length > 1 && (
-          <div className="pointer-events-none absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-md bg-slate-900/80 text-white text-[11px] font-medium">
-            {activePhoto.label}
+                ? 'h-64 sm:h-72 md:h-full min-h-[250px]'
+                : 'h-48 md:h-full min-h-[210px]'
+            }`}
+          >
+            {videoSource.kind === 'direct' ? (
+              <video
+                src={videoSource.url}
+                controls
+                playsInline
+                preload="metadata"
+                aria-label={`Vídeo demonstrativo — ${item.productName}`}
+                className="w-full h-full max-h-[340px] object-contain bg-slate-950"
+              />
+            ) : (
+              <iframe
+                src={videoSource.embedUrl}
+                title={`Vídeo demonstrativo — ${item.productName}`}
+                className="w-full h-full min-h-[210px] border-0"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+              />
+            )}
           </div>
-        )}
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setLightboxIdx(safeIdx)}
+              aria-label={`Ampliar ${activePhoto.label} de ${item.productName}`}
+              className="block w-full h-full text-left cursor-zoom-in focus:outline-none"
+            >
+              <ProductImage
+                key={activePhoto.url}
+                src={activePhoto.url}
+                alt={`${item.productName} — ${activePhoto.label}`}
+                className={
+                  isPremium
+                    ? 'w-full h-64 sm:h-72 md:h-full min-h-[250px]'
+                    : 'w-full h-48 md:h-full min-h-[175px]'
+                }
+              />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setLightboxIdx(safeIdx)}
-          aria-label={`Abrir foto ampliada de ${item.productName}`}
-          className="no-print absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/95 hover:bg-white text-slate-900 text-[11px] font-semibold border border-slate-200 shadow-xs cursor-pointer"
-        >
-          <ZoomIn className="w-3 h-3 text-[#00A8E8]" />
-          <span>Ampliar</span>
-        </button>
+            {(photos.length > 1 || hasVideo) && (
+              <div className="pointer-events-none absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-md bg-slate-900/80 text-white text-[11px] font-medium">
+                {activePhoto.label}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setLightboxIdx(safeIdx)}
+              aria-label={`Abrir foto ampliada de ${item.productName}`}
+              className="no-print absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white/95 hover:bg-white text-slate-900 text-[11px] font-semibold border border-slate-200 shadow-xs cursor-pointer"
+            >
+              <ZoomIn className="w-3 h-3 text-[#00A8E8]" />
+              <span>Ampliar</span>
+            </button>
+          </>
+        )}
       </div>
 
-      {photos.length > 1 && (
+      {(photos.length > 1 || hasVideo) && (
         <div
           data-detail-gallery="true"
           className={`p-3 bg-white border-t ${
@@ -260,22 +302,38 @@ const ProposalItemGallery: React.FC<ProposalItemGalleryProps> = ({
           <div className="flex items-center justify-between gap-2 mb-2">
             <span className="text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1.5">
               <Images className="w-3.5 h-3.5 text-[#00A8E8]" />
-              <span>Galeria Técnica ({photos.length} fotos)</span>
+              <span>
+                Galeria Técnica (
+                {photos.length > 0
+                  ? `${photos.length} ${photos.length === 1 ? 'foto' : 'fotos'}`
+                  : ''}
+                {photos.length > 0 && hasVideo ? ' + ' : ''}
+                {hasVideo ? '1 vídeo' : ''})
+              </span>
             </span>
             <span className="text-[10px] text-slate-500">
               Clique para alternar
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div
+            className={`grid gap-2 ${
+              hasVideo && photos.length >= 3
+                ? 'grid-cols-2 sm:grid-cols-4'
+                : 'grid-cols-3'
+            }`}
+          >
             {photos.map((photo, pIdx) => {
-              const isSelected = pIdx === safeIdx;
+              const isSelected = !isVideoActive && pIdx === safeIdx;
               const shortLabel = pIdx === 0 ? 'Principal' : `Detalhe ${pIdx}`;
               return (
                 <button
                   key={`${photo.url}-${pIdx}`}
                   type="button"
-                  onClick={() => setActiveIdx(pIdx)}
+                  onClick={() => {
+                    setShowingVideo(false);
+                    setActiveIdx(pIdx);
+                  }}
                   aria-label={`Selecionar ${photo.label}`}
                   aria-pressed={isSelected}
                   className={`rounded-lg overflow-hidden border text-left transition-all cursor-pointer bg-white ${
@@ -304,6 +362,35 @@ const ProposalItemGallery: React.FC<ProposalItemGalleryProps> = ({
                 </button>
               );
             })}
+
+            {hasVideo && (
+              <button
+                type="button"
+                data-proposal-video-tab="true"
+                onClick={() => setShowingVideo(true)}
+                aria-label={`Assistir vídeo demonstrativo de ${item.productName}`}
+                aria-pressed={isVideoActive}
+                className={`no-print rounded-lg overflow-hidden border text-left transition-all cursor-pointer bg-white ${
+                  isVideoActive
+                    ? 'border-[#00A8E8] ring-2 ring-[#00A8E8]/40'
+                    : 'border-slate-200 hover:border-slate-400'
+                }`}
+              >
+                <div className="h-14 w-full bg-slate-900 flex items-center justify-center text-[#00A8E8]">
+                  <Play className="w-5 h-5 fill-current" />
+                </div>
+                <div
+                  className={`px-1.5 py-1 text-[10px] font-medium truncate text-center inline-flex items-center justify-center gap-1 w-full ${
+                    isVideoActive
+                      ? 'bg-cyan-50 text-[#0077A8] font-semibold'
+                      : 'text-slate-700'
+                  }`}
+                >
+                  <Video className="w-3 h-3 shrink-0" />
+                  <span>Vídeo</span>
+                </div>
+              </button>
+            )}
           </div>
         </div>
       )}

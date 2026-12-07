@@ -32,13 +32,16 @@ import {
   isValidCep,
   mergeEssentialFinishColors,
   normalizeQuoteItemPhotos,
+  normalizeVideoUrl,
   parseDecimalInput,
   parseTechnicalBullets,
+  parseVideoSource,
   resolveApprovalTimelineSteps,
   resolveEffectiveExecutionStage,
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
+  resolveItemVideoUrl,
   roundCurrency,
   roundUpTo5Cm,
   upsertClientRecordFromQuote,
@@ -1904,5 +1907,75 @@ test('accessory helpers calculate itemized totals, support legacy extraMaterialC
   assert.equal(clientMsg.includes('Fechadura'), false);
   assert.equal(clientMsg.includes('415,00'), false);
 });
+
+test('normalizeVideoUrl, parseVideoSource and resolveItemVideoUrl support MP4/DataURL/YouTube/Vimeo and block unsafe URLs', () => {
+  assert.equal(normalizeVideoUrl('javascript:alert(1)'), '');
+  assert.equal(normalizeVideoUrl('not a url'), '');
+  assert.equal(
+    normalizeVideoUrl(' https://cdn.forzaglass.com/demo.mp4 '),
+    'https://cdn.forzaglass.com/demo.mp4'
+  );
+  assert.equal(
+    normalizeVideoUrl('data:video/mp4;base64,AAAA'),
+    'data:video/mp4;base64,AAAA'
+  );
+
+  const ytWatch = parseVideoSource('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.equal(ytWatch.kind, 'youtube');
+  assert.equal(ytWatch.embedUrl, 'https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0');
+
+  const ytShort = parseVideoSource('https://youtube.com/shorts/abcDEF12345?feature=share');
+  assert.equal(ytShort.kind, 'youtube');
+  assert.equal(ytShort.embedUrl, 'https://www.youtube.com/embed/abcDEF12345?rel=0');
+
+  const vimeo = parseVideoSource('https://vimeo.com/987654321');
+  assert.equal(vimeo.kind, 'vimeo');
+  assert.equal(vimeo.embedUrl, 'https://player.vimeo.com/video/987654321');
+
+  const directMp4 = parseVideoSource('https://cdn.example.com/box.mp4');
+  assert.equal(directMp4.kind, 'direct');
+  assert.equal(directMp4.url, 'https://cdn.example.com/box.mp4');
+
+  const catalogFallback = resolveItemVideoUrl(
+    { productId: 'p-1', videoUrl: '' },
+    [
+      {
+        id: 'p-1',
+        name: 'Porta',
+        category: 'Porta',
+        brandId: null,
+        photoUrl: '',
+        videoUrl: 'https://youtu.be/xyz12345678',
+        technicalDifferentials: '',
+        allow3m: true,
+        cost3m: 200,
+        allow6m: true,
+        cost6m: 380,
+      },
+    ]
+  );
+  assert.equal(catalogFallback, 'https://youtu.be/xyz12345678');
+
+  const itemOverride = resolveItemVideoUrl(
+    { productId: 'p-1', videoUrl: 'https://cdn.example.com/custom.mp4' },
+    [
+      {
+        id: 'p-1',
+        name: 'Porta',
+        category: 'Porta',
+        brandId: null,
+        photoUrl: '',
+        videoUrl: 'https://youtu.be/xyz12345678',
+        technicalDifferentials: '',
+        allow3m: true,
+        cost3m: 200,
+        allow6m: true,
+        cost6m: 380,
+      },
+    ]
+  );
+  assert.equal(itemOverride, 'https://cdn.example.com/custom.mp4');
+});
+
 
 

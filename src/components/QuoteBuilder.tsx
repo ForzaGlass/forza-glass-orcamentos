@@ -30,6 +30,7 @@ import {
   UserPlus,
   Upload,
   Wrench,
+  Video,
 } from 'lucide-react';
 import {
   PRODUCT_CATEGORIES,
@@ -92,13 +93,16 @@ import {
   mapCurtainLayoutToShape,
   normalizeCepDigits,
   normalizeQuoteItemPhotos,
+  normalizeVideoUrl,
   parseDecimalInput,
+  parseVideoSource,
   resolveEffectiveExecutionStage,
   resolveGlassCurtainSummary,
   resolveItemGalleryPhotos,
+  resolveItemVideoUrl,
   roundCurrency,
 } from '../utils/calculations';
-import { uploadImageAsset } from '../services/supabaseClient';
+import { uploadImageAsset, uploadVideoAsset } from '../services/supabaseClient';
 import { lookupAddressByCep } from '../utils/viacep';
 import {
   createDefaultWarranties,
@@ -244,10 +248,15 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     const details = (products[0]?.detailPhotos ?? []).filter(Boolean).slice(0, 2);
     return [details[0] ?? '', details[1] ?? ''];
   });
+  const [itemVideoUrl, setItemVideoUrl] = useState(
+    () => products[0]?.videoUrl ?? ''
+  );
   const [uploadingItemPhotoKey, setUploadingItemPhotoKey] = useState<string | null>(
     null
   );
+  const [uploadingItemVideo, setUploadingItemVideo] = useState(false);
   const [itemPhotoError, setItemPhotoError] = useState('');
+  const [itemVideoError, setItemVideoError] = useState('');
   const [itemIsPremium, setItemIsPremium] = useState<boolean>(() => {
     const firstProd = products[0];
     if (!firstProd) return false;
@@ -261,7 +270,28 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setItemPhotoUrl(prod?.photoUrl ?? '');
     const details = (prod?.detailPhotos ?? []).filter(Boolean).slice(0, 2);
     setItemDetailPhotos([details[0] ?? '', details[1] ?? '']);
+    setItemVideoUrl(prod?.videoUrl ?? '');
     setItemPhotoError('');
+    setItemVideoError('');
+  };
+
+  const handleUploadItemVideo = async (file?: File) => {
+    if (!file) return;
+    setItemVideoError('');
+    setUploadingItemVideo(true);
+    try {
+      const url = await uploadVideoAsset(file, 'products');
+      setItemVideoUrl(url);
+      triggerHapticFeedback('confirm');
+    } catch (err) {
+      setItemVideoError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível anexar este vídeo.'
+      );
+    } finally {
+      setUploadingItemVideo(false);
+    }
   };
 
   const handleUploadItemPhotoSlot = async (
@@ -925,11 +955,13 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setDoorGlassDetailSheetsInput('1');
     setDoorGlassDetailCostInput('');
     setItemPhotoError('');
+    setItemVideoError('');
     if (itemMode === 'catalog') {
       applyCatalogProductPhotos(products.find((p) => p.id === selectedProductId));
     } else {
       setItemPhotoUrl('');
       setItemDetailPhotos(['', '']);
+      setItemVideoUrl('');
     }
   };
 
@@ -989,6 +1021,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       .slice(0, 2);
     setItemPhotoUrl(restoredMain);
     setItemDetailPhotos([restoredDetails[0] ?? '', restoredDetails[1] ?? '']);
+    setItemVideoUrl((item.videoUrl || catalogMatch?.videoUrl || '').trim());
+    setItemVideoError('');
 
     setManualKitCostInput(
       item.manualKitCost !== null && item.manualKitCost !== undefined
@@ -1216,6 +1250,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
         existingEditingItem?.brandCertificationSeal ??
         '',
       ...normalizeQuoteItemPhotos(itemPhotoUrl, itemDetailPhotos),
+      videoUrl: normalizeVideoUrl(itemVideoUrl) || undefined,
       technicalDifferentials: d.prod
         ? d.prod.technicalDifferentials
         : customDiff.trim(),
@@ -1301,6 +1336,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     setDoorGlassDetailSheetsInput('1');
     setDoorGlassDetailCostInput('');
     setItemPhotoError('');
+    setItemVideoError('');
     if (itemMode === 'custom') {
       setCustomName('');
       setCustomBrandId('');
@@ -1310,6 +1346,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
       setItemIsPremium(false);
       setItemPhotoUrl('');
       setItemDetailPhotos(['', '']);
+      setItemVideoUrl('');
     } else {
       applyCatalogProductPhotos(d.prod);
     }
@@ -2401,7 +2438,9 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                       if (!editingItemId) {
                         setItemPhotoUrl('');
                         setItemDetailPhotos(['', '']);
+                        setItemVideoUrl('');
                         setItemPhotoError('');
+                        setItemVideoError('');
                       }
                       if (customCategory === 'Porta') {
                         if (doorMaterial === 'aluminio' && !doorHasGlassDetail) {
@@ -3857,26 +3896,26 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </div>
               )}
 
-              {/* Fotos do Produto na Proposta (até 3 fotos) */}
+              {/* Fotos e Vídeo do Produto na Proposta (até 3 fotos + 1 vídeo) */}
               <div
                 data-quote-item-photos="true"
                 className="p-3.5 rounded-xl bg-slate-50/75 border border-slate-200 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
                       <Camera className="w-3.5 h-3.5 text-[#00A8E8]" />
                       <span>
-                        Fotos do Produto na Proposta (
+                        Fotos e Vídeo do Produto (
                         <span className="font-mono tabular-nums">
                           {[itemPhotoUrl, ...itemDetailPhotos].filter((u) => u.trim().length > 0).length}
-                          /3
+                          /3 fotos
                         </span>
-                        )
+                        {normalizeVideoUrl(itemVideoUrl) ? ' · 1 vídeo' : ''})
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Exibidas para o cliente no cartão deste item (modelo da porta, ferragens ou local instalado).
+                      Exibidos para o cliente no cartão deste item (fotos do modelo, detalhes e vídeo demonstrativo).
                     </p>
                   </div>
 
@@ -3884,7 +3923,8 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     {itemMode === 'catalog' &&
                       draftItemPreview.prod &&
                       (draftItemPreview.prod.photoUrl ||
-                        (draftItemPreview.prod.detailPhotos?.length ?? 0) > 0) && (
+                        (draftItemPreview.prod.detailPhotos?.length ?? 0) > 0 ||
+                        draftItemPreview.prod.videoUrl) && (
                         <button
                           type="button"
                           onClick={() =>
@@ -4027,6 +4067,114 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {/* Vídeo Demonstrativo (Opcional) */}
+                {(() => {
+                  const parsedVideo = parseVideoSource(itemVideoUrl);
+                  return (
+                    <div
+                      data-quote-item-video="true"
+                      className="p-3 rounded-xl border border-slate-200 bg-white space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                          <Video className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
+                          <span>Vídeo Demonstrativo (Opcional)</span>
+                        </div>
+                        {itemVideoUrl.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setItemVideoUrl('');
+                              setItemVideoError('');
+                            }}
+                            aria-label="Remover vídeo do produto"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Remover vídeo</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {itemVideoError && (
+                        <p
+                          role="alert"
+                          className="text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5"
+                        >
+                          {itemVideoError}
+                        </p>
+                      )}
+
+                      {parsedVideo.kind !== 'none' && (
+                        <div
+                          data-quote-item-video-preview="true"
+                          className="rounded-lg overflow-hidden border border-slate-200 bg-slate-950"
+                        >
+                          {parsedVideo.kind === 'direct' ? (
+                            <video
+                              src={parsedVideo.url}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              className="w-full max-h-48 mx-auto bg-slate-950"
+                            />
+                          ) : (
+                            <iframe
+                              src={parsedVideo.embedUrl}
+                              title="Pré-visualização do vídeo do produto"
+                              className="w-full h-44 sm:h-52 border-0"
+                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <label
+                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors shrink-0 ${
+                            uploadingItemVideo
+                              ? 'bg-[#00A8E8] border-[#00A8E8] text-white'
+                              : 'bg-slate-50 border-slate-200 hover:border-[#00A8E8] text-slate-800'
+                          }`}
+                        >
+                          <Video className="w-3.5 h-3.5 text-[#00A8E8] shrink-0" />
+                          <span>
+                            {uploadingItemVideo
+                              ? 'Enviando vídeo...'
+                              : itemVideoUrl.trim()
+                              ? 'Trocar vídeo'
+                              : 'Enviar vídeo'}
+                          </span>
+                          <input
+                            id="quote-item-video-file-input"
+                            type="file"
+                            accept="video/mp4,video/webm,video/quicktime,video/*"
+                            aria-label="Enviar vídeo demonstrativo do produto"
+                            className="sr-only"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleUploadItemVideo(file);
+                            }}
+                          />
+                        </label>
+                        <input
+                          id="quote-item-video-url-input"
+                          type="url"
+                          placeholder="Ou cole o link do vídeo (YouTube, Shorts ou MP4)"
+                          value={itemVideoUrl}
+                          onChange={(e) => {
+                            setItemVideoUrl(e.target.value);
+                            setItemVideoError('');
+                          }}
+                          className="flex-1 min-h-[40px] px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#00A8E8]"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <label className="flex items-start gap-2.5 p-3 rounded-xl bg-cyan-50/70 border border-[#00A8E8]/35 cursor-pointer">
@@ -4375,6 +4523,7 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     usedLeftoverIds.filter((id) => id !== item.reusedLeftoverId)
                   );
                   const galleryPhotos = resolveItemGalleryPhotos(item, products);
+                  const itemResolvedVideo = resolveItemVideoUrl(item, products);
                   return (
                     <div
                       key={item.id}
@@ -4387,16 +4536,22 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     >
                       <div className="flex flex-col gap-2.5">
                         <div className="flex items-start gap-3 w-full min-w-0">
-                          {galleryPhotos.length > 0 && (
+                          {(galleryPhotos.length > 0 || itemResolvedVideo) && (
                             <div
                               data-quote-item-thumb={item.id}
-                              className="w-12 h-12 rounded-lg border border-slate-200 overflow-hidden bg-slate-50 shrink-0 mt-0.5"
+                              className="w-12 h-12 rounded-lg border border-slate-200 overflow-hidden bg-slate-50 shrink-0 mt-0.5 relative"
                             >
-                              <ProductImage
-                                src={galleryPhotos[0].url}
-                                alt={item.productName}
-                                className="w-full h-full"
-                              />
+                              {galleryPhotos.length > 0 ? (
+                                <ProductImage
+                                  src={galleryPhotos[0].url}
+                                  alt={item.productName}
+                                  className="w-full h-full"
+                                />
+                              ) : (
+                                <div className="w-full h-full bg-slate-900 text-[#00A8E8] flex items-center justify-center">
+                                  <Video className="w-5 h-5" />
+                                </div>
+                              )}
                             </div>
                           )}
                           <div
@@ -4413,6 +4568,15 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                             {item.environmentLabel && (
                               <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
                                 {item.environmentLabel}
+                              </span>
+                            )}
+                            {itemResolvedVideo && (
+                              <span
+                                data-quote-item-video-badge={item.id}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-semibold"
+                              >
+                                <Video className="w-3 h-3 text-[#00A8E8]" />
+                                <span>+ Vídeo</span>
                               </span>
                             )}
                             {editingItemId === item.id && (
