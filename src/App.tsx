@@ -547,6 +547,22 @@ export default function App() {
     );
   };
 
+  const handleUpdateQuoteMeta = async (updatedQuote: Quote) => {
+    const stamped: Quote = {
+      ...updatedQuote,
+      updatedAt: new Date().toISOString(),
+    };
+    await upsertQuoteToStore(stamped);
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            quotes: prev.quotes.map((q) => (q.id === stamped.id ? stamped : q)),
+          }
+        : prev
+    );
+  };
+
   const navItems: { id: NavSection; label: string; icon: React.ReactNode }[] = [
     {
       id: 'funnel',
@@ -694,6 +710,7 @@ export default function App() {
             onPreviewPublicQuote={(quote) => setPreviewQuote(quote)}
             onChangeStatus={handleChangeQuoteStatus}
             onChangeExecutionStage={handleChangeExecutionStage}
+            onUpdateQuoteMeta={handleUpdateQuoteMeta}
             onMarkFeedbackRead={handleMarkFeedbackRead}
             onDeleteQuote={handleDeleteQuote}
           />

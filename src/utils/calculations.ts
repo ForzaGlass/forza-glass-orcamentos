@@ -2151,6 +2151,333 @@ export function calculateQuoteAccessoriesTotal(
   );
 }
 
+export type FollowUpUrgency = 'overdue' | 'today' | 'upcoming' | 'none';
+
+export interface QuoteNextActionSummary {
+  label: string;
+  urgency: FollowUpUrgency;
+  isOverdue: boolean;
+  nextContactAt: string;
+  assignedTo: string;
+}
+
+export function getLocalDateKey(dateInput?: Date | string | null): string {
+  if (!dateInput) {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim();
+    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
+  }
+  if (Number.isNaN(dateInput.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${dateInput.getFullYear()}-${pad(dateInput.getMonth() + 1)}-${pad(dateInput.getDate())}`;
+}
+
+export function parseLocalDateTimeMs(raw?: string | null): number | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  // Support YYYY-MM-DDTHH:mm or YYYY-MM-DD HH:mm reliably in local time
+  const localMatch = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/
+  );
+  if (localMatch) {
+    const year = Number(localMatch[1]);
+    const month = Number(localMatch[2]) - 1;
+    const day = Number(localMatch[3]);
+    const hour = localMatch[4] ? Number(localMatch[4]) : 9;
+    const minute = localMatch[5] ? Number(localMatch[5]) : 0;
+    const second = localMatch[6] ? Number(localMatch[6]) : 0;
+    const d = new Date(year, month, day, hour, minute, second, 0);
+    return Number.isNaN(d.getTime()) ? null : d.getTime();
+  }
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.getTime();
+}
+
+export function resolveQuoteNextAction(
+  quote: Pick<
+    Quote,
+    | 'status'
+    | 'executionStage'
+    | 'visitDatetime'
+    | 'assignedTo'
+    | 'nextContactAt'
+    | 'nextActionLabel'
+    | 'needsTechnicalVisit'
+  >,
+  now: Date = new Date()
+): QuoteNextActionSummary {
+  const assignedTo = (quote.assignedTo || '').trim();
+  const nextContactAt = (quote.nextContactAt || '').trim();
+  const isClosedFinished =
+    quote.status === 'Perdido' ||
+    (quote.status === 'Obra Fechada' && quote.executionStage === 'concluido');
+
+  let urgency: FollowUpUrgency = 'none';
+  let isOverdue = false;
+
+  if (nextContactAt && !isClosedFinished) {
+    const contactMs = parseLocalDateTimeMs(nextContactAt);
+    if (contactMs !== null) {
+      if (contactMs < now.getTime()) {
+        urgency = 'overdue';
+        isOverdue = true;
+      } else if (getLocalDateKey(nextContactAt) === getLocalDateKey(now)) {
+        urgency = 'today';
+      } else {
+        urgency = 'upcoming';
+      }
+    }
+  }
+
+  const manualLabel = (quote.nextActionLabel || '').trim();
+  if (manualLabel) {
+    return {
+      label: manualLabel,
+      urgency,
+      isOverdue,
+      nextContactAt,
+      assignedTo,
+    };
+  }
+
+  let label = 'Acompanhar atendimento';
+  if (quote.status === 'Obra Fechada') {
+    if (quote.executionStage === 'concluido') {
+      label = 'Obra concluída';
+    } else if (quote.executionStage === 'vistoria_cliente') {
+      label = 'Realizar vistoria final';
+    } else if (quote.executionStage === 'instalacao') {
+      label = 'Concluir instalação';
+    } else {
+      label = 'Iniciar execução';
+    }
+  } else if (quote.status === 'Aguardando Confirmação') {
+    label = 'Iniciar execução';
+  } else if (quote.status === 'Perdido') {
+    label = 'Encerrado';
+  } else if (quote.status === 'Visita Agendada') {
+    if (!(quote.visitDatetime || '').trim()) {
+      label =
+        quote.needsTechnicalVisit === false
+          ? 'Preparar e enviar orçamento'
+          : 'Agendar visita';
+    } else {
+      label = 'Realizar visita técnica';
+    }
+  } else if (
+    quote.status === 'Orçamento Enviado' ||
+    quote.status === 'Em Negociação'
+  ) {
+    if (isOverdue) {
+      label = 'Retornar contato (atrasado)';
+    } else if (urgency === 'today') {
+      label = 'Retornar hoje';
+    } else if (nextContactAt) {
+      const tomorrow = new Date(now);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      if (getLocalDateKey(nextContactAt) === getLocalDateKey(tomorrow)) {
+        label = 'Retornar amanhã';
+      } else {
+        const key = getLocalDateKey(nextContactAt);
+        const parts = key.split('-');
+        label = parts.length === 3 ? `Retornar em ${parts[2]}/${parts[1]}` : 'Retornar contato';
+      }
+    } else {
+      label = 'Retornar amanhã';
+    }
+  }
+
+  return {
+    label,
+    urgency,
+    isOverdue,
+    nextContactAt,
+    assignedTo,
+  };
+}
+
+export interface ScheduleConflict {
+  kind: 'visit' | 'followup';
+  quoteIdA: string;
+  quoteIdB: string;
+  quoteNumberA: string;
+  quoteNumberB: string;
+  clientNameA: string;
+  clientNameB: string;
+  datetimeA: string;
+  datetimeB: string;
+  diffMinutes: number;
+}
+
+export function detectScheduleConflicts(
+  quotes: Pick<
+    Quote,
+    'id' | 'quoteNumber' | 'clientName' | 'status' | 'visitDatetime' | 'nextContactAt'
+  >[],
+  options: { visitWindowMinutes?: number; followUpWindowMinutes?: number } = {}
+): ScheduleConflict[] {
+  const visitWindow = options.visitWindowMinutes ?? 60;
+  const followUpWindow = options.followUpWindowMinutes ?? 30;
+  const active = quotes.filter((q) => q.status !== 'Perdido');
+  const conflicts: ScheduleConflict[] = [];
+
+  const checkField = (
+    kind: 'visit' | 'followup',
+    windowMinutes: number,
+    getter: (q: (typeof active)[number]) => string
+  ) => {
+    if (windowMinutes <= 0) return;
+    const entries = active
+      .map((q) => {
+        const dt = (getter(q) || '').trim();
+        const ms = parseLocalDateTimeMs(dt);
+        return ms !== null ? { quote: q, dt, ms } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      .sort((a, b) => a.ms - b.ms);
+
+    for (let i = 0; i < entries.length; i++) {
+      for (let j = i + 1; j < entries.length; j++) {
+        const diffMs = Math.abs(entries[j].ms - entries[i].ms);
+        const diffMinutes = Math.round(diffMs / 60000);
+        if (diffMinutes < windowMinutes) {
+          conflicts.push({
+            kind,
+            quoteIdA: entries[i].quote.id,
+            quoteIdB: entries[j].quote.id,
+            quoteNumberA: entries[i].quote.quoteNumber,
+            quoteNumberB: entries[j].quote.quoteNumber,
+            clientNameA: entries[i].quote.clientName,
+            clientNameB: entries[j].quote.clientName,
+            datetimeA: entries[i].dt,
+            datetimeB: entries[j].dt,
+            diffMinutes,
+          });
+        } else {
+          break;
+        }
+      }
+    }
+  };
+
+  checkField('visit', visitWindow, (q) => q.visitDatetime);
+  checkField('followup', followUpWindow, (q) => q.nextContactAt ?? '');
+
+  return conflicts;
+}
+
+export function getDailyVisits<
+  T extends Pick<Quote, 'id' | 'status' | 'visitDatetime'>
+>(quotes: T[], referenceDate: Date = new Date()): T[] {
+  const todayKey = getLocalDateKey(referenceDate);
+  if (!todayKey) return [];
+  return quotes
+    .filter(
+      (q) =>
+        q.status !== 'Perdido' &&
+        Boolean((q.visitDatetime || '').trim()) &&
+        getLocalDateKey(q.visitDatetime) === todayKey
+    )
+    .sort((a, b) => a.visitDatetime.localeCompare(b.visitDatetime));
+}
+
+export function resolveQuoteReceivedAmount(
+  quote: Pick<Quote, 'amountReceived' | 'pricing'>
+): number {
+  const totalValue = Math.max(0, Number(quote.pricing?.cashPricePix ?? 0) || 0);
+  if (
+    quote.amountReceived !== undefined &&
+    quote.amountReceived !== null &&
+    Number.isFinite(quote.amountReceived)
+  ) {
+    const clean = Math.max(0, quote.amountReceived);
+    return roundCurrency(totalValue > 0 ? Math.min(totalValue, clean) : clean);
+  }
+  const ps = quote.pricing?.paymentSummary;
+  if (ps?.depositEnabled && ps.depositStatus === 'pago') {
+    return roundCurrency(Math.min(totalValue, Math.max(0, ps.depositAmount)));
+  }
+  return 0;
+}
+
+export interface DashboardFinancialMetrics {
+  negotiatingValue: number;
+  negotiatingProfit: number;
+  negotiatingCount: number;
+  awaitingConfirmationCount: number;
+  contractedValue: number;
+  contractedProfit: number;
+  contractedCount: number;
+  receivedValue: number;
+  pendingValue: number;
+  pendingCount: number;
+}
+
+export function calculateDashboardFinancialMetrics(
+  quotes: Pick<Quote, 'status' | 'amountReceived' | 'pricing'>[]
+): DashboardFinancialMetrics {
+  const negotiating = quotes.filter(
+    (q) =>
+      q.status !== 'Obra Fechada' &&
+      q.status !== 'Perdido'
+  );
+  const awaitingConfirmationCount = quotes.filter(
+    (q) => q.status === 'Aguardando Confirmação'
+  ).length;
+  const contracted = quotes.filter((q) => q.status === 'Obra Fechada');
+
+  const negotiatingValue = roundCurrency(
+    negotiating.reduce((sum, q) => sum + Math.max(0, q.pricing?.cashPricePix ?? 0), 0)
+  );
+  const negotiatingProfit = roundCurrency(
+    negotiating.reduce(
+      (sum, q) => sum + (q.pricing?.netProfitAtCashPrice ?? 0),
+      0
+    )
+  );
+
+  const contractedValue = roundCurrency(
+    contracted.reduce((sum, q) => sum + Math.max(0, q.pricing?.cashPricePix ?? 0), 0)
+  );
+  const contractedProfit = roundCurrency(
+    contracted.reduce(
+      (sum, q) => sum + (q.pricing?.netProfitAtCashPrice ?? 0),
+      0
+    )
+  );
+
+  const receivedValue = roundCurrency(
+    contracted.reduce((sum, q) => sum + resolveQuoteReceivedAmount(q), 0)
+  );
+  const pendingValue = roundCurrency(Math.max(0, contractedValue - receivedValue));
+  const pendingCount = contracted.filter(
+    (q) => Math.max(0, q.pricing?.cashPricePix ?? 0) - resolveQuoteReceivedAmount(q) > 0.01
+  ).length;
+
+  return {
+    negotiatingValue,
+    negotiatingProfit,
+    negotiatingCount: negotiating.length,
+    awaitingConfirmationCount,
+    contractedValue,
+    contractedProfit,
+    contractedCount: contracted.length,
+    receivedValue,
+    pendingValue,
+    pendingCount,
+  };
+}
+
+
 
 
 

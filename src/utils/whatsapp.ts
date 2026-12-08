@@ -51,57 +51,21 @@ export function buildClientRegistrationInviteMessage(settings: ForzaSettings): s
   const link = buildClientRegistrationUrl();
   return [
     `Olá! Aqui é da *${settings.companyName}* (${settings.slogan}).`,
-    'Para agilizar sua cotação e visita técnica, preencha seus dados e endereço pelo link abaixo (leva menos de 1 minuto):',
+    'Para agilizar seu orçamento, escolha o serviço desejado pelo link abaixo (leva menos de 1 minuto):',
     '',
     link,
     '',
-    'Assim que enviar, nossa equipe já recebe tudo certinho por aqui!',
+    'Assim que enviar, nossa equipe já prepara seu atendimento!',
   ].join('\n');
 }
 
 export function buildClientProposalMessage(quote: Quote, settings: ForzaSettings): string {
   const link = buildClientProposalUrl(quote.publicToken);
-  const pix = formatCurrencyBRL(quote.pricing.cashPricePix);
-  const paySummary = quote.pricing.paymentSummary;
-
-  let investmentLine = '';
-  if (paySummary?.depositEnabled) {
-    const sinalLabel =
-      paySummary.depositStatus === 'pago' ? 'Sinal já pago' : 'Sinal na aprovação';
-    const rem12 = paySummary.remainingInstallments.find((i) => i.installments === 12);
-    const remInstallmentText =
-      paySummary.allowRemainingInstallments && rem12
-        ? ` (ou em até 12x de ${formatCurrencyBRL(rem12.installmentValue)} no cartão)`
-        : '';
-    const afterInstallText = paySummary.allowRemainingAfterInstallation
-      ? ' · pagamento após a instalação'
-      : '';
-    investmentLine = `*Investimento Total:* ${pix} | *${sinalLabel}:* ${formatCurrencyBRL(
-      paySummary.depositAmount
-    )} | *Restante:* ${formatCurrencyBRL(
-      paySummary.remainingAmount
-    )}${remInstallmentText}${afterInstallText}`;
-  } else {
-    const opt12 = quote.pricing.installments.find((i) => i.installments === 12);
-    const instLine = opt12
-      ? `ou 12x de ${formatCurrencyBRL(opt12.installmentValue)} no cartão`
-      : '';
-    investmentLine = `*Investimento:* ${pix} à vista no Pix ${instLine}`;
-  }
-
-  const deadlineLine = quote.executionDeadline?.trim()
-    ? `*Prazo de execução:* ${quote.executionDeadline.trim()}`
-    : null;
-
   return [
     `Olá, ${quote.clientName}! Tudo bem?`,
-    `Segue a proposta comercial da *${settings.companyName}* (${settings.slogan}) referente ao orçamento *${quote.quoteNumber}*:`,
+    `Sua proposta personalizada *${quote.quoteNumber}* da *${settings.companyName}* (${settings.slogan}) já está disponível no sistema.`,
     '',
-    investmentLine,
-    ...(deadlineLine ? [deadlineLine] : []),
-    `*Validade:* até ${formatDateBR(quote.validUntil)}`,
-    '',
-    `Acesse a proposta completa com fotos, especificações técnicas e aprovação digital:`,
+    'Acesse o link abaixo para ver fotos, especificações técnicas, condições de pagamento e aprovar quando desejar:',
     link,
   ].join('\n');
 }
@@ -415,15 +379,35 @@ export function buildClientRegistrationNotifyMessage(
   quote: Quote,
   settings: ForzaSettings
 ): string {
+  const measuresLine = quote.hasApproximateMeasures
+    ? `*Medidas aproximadas:* ${quote.approximateMeasuresText?.trim() || 'Informadas nas observações'}`
+    : `*Medidas:* Ainda sem medidas (solicita orçamento/orientação)`;
+
+  const visitLine =
+    quote.needsTechnicalVisit === false
+      ? `*Visita técnica:* Não solicitada no momento`
+      : `*Visita técnica:* Sim, solicitada`;
+
+  const hasAddress = Boolean(quote.clientZipCode?.trim() || quote.clientAddress?.trim());
+
   const lines = [
-    `Olá, equipe *${settings.companyName}*! Acabei de enviar meu pré-cadastro para cotação.`,
+    `Olá, equipe *${settings.companyName}*! Acabei de enviar minha solicitação de orçamento.`,
     '',
     `*Protocolo:* ${quote.quoteNumber}`,
+    ...(quote.interestedItems && quote.interestedItems.length > 0
+      ? [`*Serviço desejado:* ${quote.interestedItems.join(', ')}`]
+      : []),
+    measuresLine,
+    visitLine,
     `*Nome:* ${quote.clientName}`,
     `*WhatsApp:* ${quote.clientPhone}`,
-    `*Endereço:* ${quote.clientZipCode ? `CEP ${quote.clientZipCode} — ` : ''}${
-      quote.clientAddress
-    }`,
+    ...(hasAddress
+      ? [
+          `*Endereço:* ${quote.clientZipCode ? `CEP ${quote.clientZipCode} — ` : ''}${
+            quote.clientAddress
+          }`,
+        ]
+      : []),
     ...(quote.propertyType === 'predio'
       ? [
           `*Imóvel:* Prédio / Apartamento${
@@ -432,9 +416,8 @@ export function buildClientRegistrationNotifyMessage(
               : ''
           }`,
         ]
-      : ['*Imóvel:* Casa / Térreo']),
-    ...(quote.interestedItems && quote.interestedItems.length > 0
-      ? [`*O que deseja cotar:* ${quote.interestedItems.join(', ')}`]
+      : quote.propertyType === 'casa'
+      ? ['*Imóvel:* Casa / Térreo']
       : []),
     ...(quote.preferredVisitPeriod
       ? [`*Melhor turno para visita:* ${quote.preferredVisitPeriod}`]

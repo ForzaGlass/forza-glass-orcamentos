@@ -215,6 +215,18 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
   const [validUntil, setValidUntil] = useState(
     initialQuote?.validUntil ?? addDaysIso(settings.defaultValidityDays)
   );
+  const [assignedTo, setAssignedTo] = useState(initialQuote?.assignedTo ?? '');
+  const [nextContactAt, setNextContactAt] = useState(
+    initialQuote?.nextContactAt ?? ''
+  );
+  const [nextActionLabel, setNextActionLabel] = useState(
+    initialQuote?.nextActionLabel ?? ''
+  );
+  const [amountReceivedInput, setAmountReceivedInput] = useState(() =>
+    initialQuote?.amountReceived !== undefined && initialQuote?.amountReceived !== null
+      ? String(initialQuote.amountReceived).replace('.', ',')
+      : ''
+  );
   const [notes, setNotes] = useState(initialQuote?.notes ?? '');
 
   // Items
@@ -1771,7 +1783,18 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
     floorLevel: initialQuote?.floorLevel ?? null,
     interestedItems: initialQuote?.interestedItems,
     preferredVisitPeriod: initialQuote?.preferredVisitPeriod,
+    needsTechnicalVisit: initialQuote?.needsTechnicalVisit,
+    hasApproximateMeasures: initialQuote?.hasApproximateMeasures,
+    approximateMeasuresText: initialQuote?.approximateMeasuresText,
+    assignedTo: assignedTo.trim() || undefined,
+    nextContactAt: nextContactAt.trim() || undefined,
+    nextActionLabel: nextActionLabel.trim() || undefined,
+    amountReceived:
+      amountReceivedInput.trim() !== ''
+        ? roundCurrency(parseDecimalInput(amountReceivedInput))
+        : undefined,
     leadPhotos: initialQuote?.leadPhotos,
+    clientFeedbacks: initialQuote?.clientFeedbacks,
     createdAt: initialQuote?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
@@ -1998,6 +2021,23 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   <div className="text-slate-700">
                     <span className="font-semibold">Turno preferido para visita:</span>{' '}
                     {initialQuote.preferredVisitPeriod}
+                  </div>
+                )}
+
+                {initialQuote?.source === 'client_self_registration' && (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
+                    <span>
+                      <strong>Medidas:</strong>{' '}
+                      {initialQuote.hasApproximateMeasures
+                        ? initialQuote.approximateMeasuresText || 'Informadas nas observações'
+                        : 'Sem medidas ainda'}
+                    </span>
+                    <span>
+                      <strong>Visita técnica:</strong>{' '}
+                      {initialQuote.needsTechnicalVisit === false
+                        ? 'Não solicitada agora'
+                        : 'Solicitada'}
+                    </span>
                   </div>
                 )}
 
@@ -2334,6 +2374,56 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                     </select>
                   </div>
                 )}
+
+                <div className="sm:col-span-12 p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="builder-assigned-to"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Responsável pelo Atendimento
+                    </label>
+                    <input
+                      id="builder-assigned-to"
+                      type="text"
+                      value={assignedTo}
+                      onChange={(e) => setAssignedTo(e.target.value)}
+                      placeholder="Ex: Carlos / Equipe Comercial"
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="builder-next-contact-at"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Data / Hora de Retorno
+                    </label>
+                    <input
+                      id="builder-next-contact-at"
+                      type="datetime-local"
+                      value={nextContactAt}
+                      onChange={(e) => setNextContactAt(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="builder-next-action-label"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Próxima Ação (opcional)
+                    </label>
+                    <input
+                      id="builder-next-action-label"
+                      type="text"
+                      value={nextActionLabel}
+                      onChange={(e) => setNextActionLabel(e.target.value)}
+                      placeholder="Ex: Retornar amanhã"
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="sm:col-span-2">
@@ -2357,6 +2447,35 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                   />
                 </div>
               </div>
+            </div>
+            {/* Valor Já Recebido (Controle Financeiro) */}
+            <div className="pt-3 border-t border-slate-100 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="quote-amount-received"
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  Valor Já Recebido (R$) — Controle Financeiro
+                </label>
+                {pricing.paymentSummary?.depositEnabled &&
+                  pricing.paymentSummary.depositStatus === 'pago' &&
+                  amountReceivedInput.trim() === '' && (
+                    <span className="text-[11px] font-mono text-emerald-700 tabular-nums">
+                      Auto (sinal): {formatCurrencyBRL(pricing.paymentSummary.depositAmount)}
+                    </span>
+                  )}
+              </div>
+              <input
+                id="quote-amount-received"
+                type="text"
+                inputMode="decimal"
+                value={amountReceivedInput}
+                onChange={(e) =>
+                  setAmountReceivedInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                }
+                placeholder="Deixe vazio para usar sinal pago ou informe o total já recebido"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+              />
             </div>
           </section>
 

@@ -407,6 +407,13 @@ export interface Quote {
   floorLevel?: number | null;
   interestedItems?: string[];
   preferredVisitPeriod?: string;
+  needsTechnicalVisit?: boolean;
+  hasApproximateMeasures?: boolean;
+  approximateMeasuresText?: string;
+  assignedTo?: string;
+  nextContactAt?: string;
+  nextActionLabel?: string;
+  amountReceived?: number;
   leadPhotos?: string[];
   clientFeedbacks?: ClientFeedback[];
   createdAt: string;

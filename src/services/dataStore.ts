@@ -515,6 +515,34 @@ export async function loadAllForzaData(): Promise<{
           typeof pricingExtra.projectPreferredVisitPeriod === 'string'
             ? pricingExtra.projectPreferredVisitPeriod
             : undefined,
+        needsTechnicalVisit:
+          typeof pricingExtra.projectNeedsTechnicalVisit === 'boolean'
+            ? Boolean(pricingExtra.projectNeedsTechnicalVisit)
+            : undefined,
+        hasApproximateMeasures:
+          typeof pricingExtra.projectHasApproximateMeasures === 'boolean'
+            ? Boolean(pricingExtra.projectHasApproximateMeasures)
+            : undefined,
+        approximateMeasuresText:
+          typeof pricingExtra.projectApproximateMeasuresText === 'string'
+            ? pricingExtra.projectApproximateMeasuresText
+            : undefined,
+        assignedTo:
+          typeof pricingExtra.projectAssignedTo === 'string'
+            ? pricingExtra.projectAssignedTo
+            : undefined,
+        nextContactAt:
+          typeof pricingExtra.projectNextContactAt === 'string'
+            ? pricingExtra.projectNextContactAt
+            : undefined,
+        nextActionLabel:
+          typeof pricingExtra.projectNextActionLabel === 'string'
+            ? pricingExtra.projectNextActionLabel
+            : undefined,
+        amountReceived:
+          typeof pricingExtra.projectAmountReceived === 'number'
+            ? Number(pricingExtra.projectAmountReceived)
+            : undefined,
         leadPhotos: Array.isArray(pricingExtra.projectLeadPhotos)
           ? (pricingExtra.projectLeadPhotos as string[]).filter(
               (s) => typeof s === 'string' && s.length > 0
@@ -986,6 +1014,21 @@ export async function upsertQuoteToStore(quote: Quote): Promise<void> {
       ...(quote.preferredVisitPeriod
         ? { projectPreferredVisitPeriod: quote.preferredVisitPeriod }
         : {}),
+      ...(quote.needsTechnicalVisit !== undefined
+        ? { projectNeedsTechnicalVisit: quote.needsTechnicalVisit }
+        : {}),
+      ...(quote.hasApproximateMeasures !== undefined
+        ? { projectHasApproximateMeasures: quote.hasApproximateMeasures }
+        : {}),
+      ...(quote.approximateMeasuresText
+        ? { projectApproximateMeasuresText: quote.approximateMeasuresText }
+        : {}),
+      ...(quote.assignedTo ? { projectAssignedTo: quote.assignedTo } : {}),
+      ...(quote.nextContactAt ? { projectNextContactAt: quote.nextContactAt } : {}),
+      ...(quote.nextActionLabel ? { projectNextActionLabel: quote.nextActionLabel } : {}),
+      ...(quote.amountReceived !== undefined
+        ? { projectAmountReceived: quote.amountReceived }
+        : {}),
       ...(quote.leadPhotos && quote.leadPhotos.length > 0
         ? { projectLeadPhotos: quote.leadPhotos }
         : {}),
@@ -1216,6 +1259,22 @@ export async function fetchPublicQuoteByToken(token: string): Promise<{
           typeof pricingExtra.projectGroupIdenticalProducts === 'boolean'
             ? Boolean(pricingExtra.projectGroupIdenticalProducts)
             : true,
+        assignedTo:
+          typeof pricingExtra.projectAssignedTo === 'string'
+            ? pricingExtra.projectAssignedTo
+            : undefined,
+        nextContactAt:
+          typeof pricingExtra.projectNextContactAt === 'string'
+            ? pricingExtra.projectNextContactAt
+            : undefined,
+        nextActionLabel:
+          typeof pricingExtra.projectNextActionLabel === 'string'
+            ? pricingExtra.projectNextActionLabel
+            : undefined,
+        amountReceived:
+          typeof pricingExtra.projectAmountReceived === 'number'
+            ? Number(pricingExtra.projectAmountReceived)
+            : undefined,
         clientFeedbacks: Array.isArray(pricingExtra.projectClientFeedbacks)
           ? (pricingExtra.projectClientFeedbacks as ClientFeedback[])
           : undefined,
