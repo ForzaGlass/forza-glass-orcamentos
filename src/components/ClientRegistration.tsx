@@ -64,7 +64,7 @@ type RegistrationStep = 1 | 2 | 3;
 const STEP_LABELS: { step: RegistrationStep; shortTitle: string; title: string }[] = [
   { step: 1, shortTitle: 'Serviço', title: 'Serviço desejado' },
   { step: 2, shortTitle: 'Obra', title: 'Detalhes da obra' },
-  { step: 3, shortTitle: 'Contato & Revisão', title: 'Contato e revisão' },
+  { step: 3, shortTitle: 'Contato', title: 'Contato e revisão' },
 ];
 
 function formatPhoneInputBR(raw: string): string {

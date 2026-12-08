@@ -7,6 +7,7 @@ import {
   buildGlassCurtainConfigFromShapeSegments,
   calculateAccessoriesTotal,
   calculateBarCutPlan,
+  calculateDashboardFinancialMetrics,
   calculateItemFinancials,
   calculatePaymentTermsSummary,
   calculateQuoteAccessoriesTotal,
@@ -15,6 +16,7 @@ import {
   calculateTemperedGlassMetrics,
   computeCommercialItemPrices,
   computeGlassCurtainOpenCounts,
+  detectScheduleConflicts,
   evaluateCurtainGlassRecommendation,
   findCompatibleLeftovers,
   formatAccessoriesSummaryText,
@@ -25,6 +27,7 @@ import {
   formatKitVarasLabel,
   formatWarrantyDuration,
   generateApprovalProtocolCode,
+  getDailyVisits,
   getNextExecutionStage,
   groupProposalItems,
   isItemWithoutGlass,
@@ -42,6 +45,8 @@ import {
   resolveItemGalleryPhotos,
   resolveItemGlassBrand,
   resolveItemVideoUrl,
+  resolveQuoteNextAction,
+  resolveQuoteReceivedAmount,
   roundCurrency,
   roundUpTo5Cm,
   upsertClientRecordFromQuote,
@@ -55,6 +60,8 @@ import {
 import { filterCatalogProducts, filterGlassTypes } from './search';
 import {
   buildApprovalConfirmationMessage,
+  buildClientProposalMessage,
+  buildClientRegistrationInviteMessage,
   buildClientRegistrationNotifyMessage,
   buildClientRegistrationTeamNotifyUrl,
   buildClientRegistrationUrl,
@@ -1976,6 +1983,322 @@ test('normalizeVideoUrl, parseVideoSource and resolveItemVideoUrl support MP4/Da
   );
   assert.equal(itemOverride, 'https://cdn.example.com/custom.mp4');
 });
+
+test('buildClientProposalMessage sends short link-first invitation without spoiling prices or deadlines', () => {
+  const settings = {
+    companyName: 'Forza Glass',
+    slogan: 'Seu Projeto, Nossa Missão',
+    logoUrl: '',
+    accessPin: '1234',
+    whatsappTeam: '021997139312',
+    instagramUrl: '',
+    defaultValidityDays: 10,
+    institutionalStory: '',
+    artCost: 103,
+    helperDailyRate: 180,
+    fuelCost: 80,
+    insumosPercent: 5,
+    infinitePayRates: defaultRates,
+  } as ForzaSettings;
+
+  const quote: Quote = {
+    id: 'q-short-1',
+    publicToken: 'tok-short-99',
+    quoteNumber: 'FG-2026-501',
+    status: 'Orçamento Enviado',
+    clientName: 'Patrícia Lima',
+    clientDocument: '',
+    clientPhone: '(21) 99999-1111',
+    clientZipCode: '22000-000',
+    clientAddress: 'Rua Atlântica, 100',
+    visitDatetime: '',
+    executionDeadline: '18 dias úteis',
+    validityDays: 10,
+    validUntil: '2026-12-30',
+    notes: '',
+    items: [],
+    internalCosts: {
+      materialsCost: 2000,
+      laborInstallationCost: 500,
+      insumosPercent: 5,
+      insumosCost: 100,
+      fuelCost: 80,
+      helperDailyCount: 0,
+      helperDailyRate: 180,
+      helperTotalCost: 0,
+      includeArt: false,
+      artCost: 103,
+      totalInternalCost: 2680,
+      profitMode: 'percent',
+      profitMarginPercent: 30,
+      profitFixedValue: 0,
+    },
+    pricing: {
+      cashPricePix: 4250,
+      netProfitAtCashPrice: 1570,
+      debitPrice: 4300,
+      installments: [
+        {
+          installments: 12,
+          feePercent: 12.9,
+          totalPrice: 4800,
+          installmentValue: 400,
+        },
+      ],
+    },
+    stockCommitted: false,
+    approvedAt: null,
+    createdAt: '2026-12-08T10:00:00.000Z',
+    updatedAt: '2026-12-08T10:00:00.000Z',
+  };
+
+  const msg = buildClientProposalMessage(quote, settings);
+  assert.ok(msg.includes('Patrícia Lima'));
+  assert.ok(msg.includes('FG-2026-501'));
+  assert.ok(msg.includes('?proposta=tok-short-99'));
+  // Must NOT spoil pricing, installments, deadline, or validity details in WhatsApp text
+  assert.equal(msg.includes('4.250'), false);
+  assert.equal(msg.includes('12x'), false);
+  assert.equal(msg.includes('18 dias úteis'), false);
+  assert.equal(msg.includes('Investimento'), false);
+  assert.equal(msg.includes('Validade'), false);
+
+  const inviteMsg = buildClientRegistrationInviteMessage(settings);
+  assert.ok(inviteMsg.includes('?cadastro=1'));
+  assert.ok(inviteMsg.includes('escolha o serviço desejado'));
+  assert.equal(inviteMsg.includes('visita técnica'), false);
+});
+
+test('buildClientRegistrationNotifyMessage adapts when client submits without measurements or visit vs with visit', () => {
+  const settings = {
+    companyName: 'Forza Glass',
+    slogan: 'Seu Projeto, Nossa Missão',
+    whatsappTeam: '021997139312',
+  } as ForzaSettings;
+
+  const noMeasureQuote = {
+    quoteNumber: 'CAD-100',
+    clientName: 'Rafael Gomes',
+    clientPhone: '(21) 98888-0000',
+    clientZipCode: '',
+    clientAddress: 'Recreio dos Bandeirantes, Rio de Janeiro',
+    clientDocument: '',
+    interestedItems: ['Box para Banheiro'],
+    hasApproximateMeasures: false,
+    approximateMeasuresText: '',
+    needsTechnicalVisit: false,
+    propertyType: 'casa',
+    floorLevel: null,
+    notes: '',
+    leadPhotos: [],
+  } as unknown as Quote;
+
+  const msgNoVisit = buildClientRegistrationNotifyMessage(noMeasureQuote, settings);
+  assert.ok(msgNoVisit.includes('Ainda sem medidas'));
+  assert.ok(msgNoVisit.includes('Não solicitada no momento'));
+
+  const withVisitQuote = {
+    ...noMeasureQuote,
+    hasApproximateMeasures: true,
+    approximateMeasuresText: '1,40m x 1,90m',
+    needsTechnicalVisit: true,
+    clientZipCode: '22790-000',
+    clientAddress: 'Av. Lúcio Costa, 2000, Apto 302',
+    propertyType: 'predio',
+    floorLevel: 3,
+  } as unknown as Quote;
+
+  const msgVisit = buildClientRegistrationNotifyMessage(withVisitQuote, settings);
+  assert.ok(msgVisit.includes('1,40m x 1,90m'));
+  assert.ok(msgVisit.includes('Sim, solicitada'));
+  assert.ok(msgVisit.includes('22790-000'));
+  assert.ok(msgVisit.includes('3º andar'));
+});
+
+test('resolveQuoteNextAction follows operational rules and detects overdue follow-ups', () => {
+  const now = new Date(2026, 11, 8, 14, 0, 0); // 2026-12-08 14:00 local
+
+  assert.equal(
+    resolveQuoteNextAction(
+      { status: 'Orçamento Enviado', visitDatetime: '' },
+      now
+    ).label,
+    'Retornar amanhã'
+  );
+  assert.equal(
+    resolveQuoteNextAction(
+      { status: 'Visita Agendada', visitDatetime: '', needsTechnicalVisit: true },
+      now
+    ).label,
+    'Agendar visita'
+  );
+  assert.equal(
+    resolveQuoteNextAction(
+      { status: 'Visita Agendada', visitDatetime: '', needsTechnicalVisit: false },
+      now
+    ).label,
+    'Preparar e enviar orçamento'
+  );
+  assert.equal(
+    resolveQuoteNextAction(
+      { status: 'Obra Fechada', executionStage: 'conferencia_tecnica', visitDatetime: '' },
+      now
+    ).label,
+    'Iniciar execução'
+  );
+
+  const overdue = resolveQuoteNextAction(
+    {
+      status: 'Em Negociação',
+      visitDatetime: '',
+      nextContactAt: '2026-12-08T10:00',
+      assignedTo: 'Thiago',
+    },
+    now
+  );
+  assert.equal(overdue.isOverdue, true);
+  assert.equal(overdue.urgency, 'overdue');
+  assert.equal(overdue.label, 'Retornar contato (atrasado)');
+  assert.equal(overdue.assignedTo, 'Thiago');
+
+  const todayFuture = resolveQuoteNextAction(
+    {
+      status: 'Orçamento Enviado',
+      visitDatetime: '',
+      nextContactAt: '2026-12-08T16:30',
+    },
+    now
+  );
+  assert.equal(todayFuture.isOverdue, false);
+  assert.equal(todayFuture.urgency, 'today');
+  assert.equal(todayFuture.label, 'Retornar hoje');
+
+  // Finished closed works should never stay flagged as overdue follow-up
+  const finished = resolveQuoteNextAction(
+    {
+      status: 'Obra Fechada',
+      executionStage: 'concluido',
+      visitDatetime: '',
+      nextContactAt: '2026-12-01T10:00',
+    },
+    now
+  );
+  assert.equal(finished.isOverdue, false);
+  assert.equal(finished.label, 'Obra concluída');
+});
+
+test('detectScheduleConflicts and getDailyVisits identify overlapping visits/follow-ups and filter today visits', () => {
+  const quotes = [
+    {
+      id: 'q1',
+      quoteNumber: 'FG-01',
+      clientName: 'Ana Clara',
+      status: 'Visita Agendada' as const,
+      visitDatetime: '2026-12-08T14:00',
+      nextContactAt: '2026-12-09T10:00',
+    },
+    {
+      id: 'q2',
+      quoteNumber: 'FG-02',
+      clientName: 'Bruno Souza',
+      status: 'Visita Agendada' as const,
+      visitDatetime: '2026-12-08T14:30', // 30 min after q1 -> conflict (< 60 min)
+      nextContactAt: '2026-12-09T10:15', // 15 min after q1 -> conflict (< 30 min)
+    },
+    {
+      id: 'q3',
+      quoteNumber: 'FG-03',
+      clientName: 'Carla Dias',
+      status: 'Orçamento Enviado' as const,
+      visitDatetime: '2026-12-08T16:00', // 90 min after q2 -> ok
+      nextContactAt: '2026-12-09T11:30', // 75 min after q2 -> ok
+    },
+    {
+      id: 'q4',
+      quoteNumber: 'FG-04',
+      clientName: 'Daniel Perdido',
+      status: 'Perdido' as const,
+      visitDatetime: '2026-12-08T14:15', // ignored because status is Perdido
+      nextContactAt: '2026-12-09T10:05',
+    },
+  ];
+
+  const conflicts = detectScheduleConflicts(quotes);
+  assert.equal(conflicts.length, 2);
+  assert.equal(conflicts[0].kind, 'visit');
+  assert.equal(conflicts[0].quoteIdA, 'q1');
+  assert.equal(conflicts[0].quoteIdB, 'q2');
+  assert.equal(conflicts[0].diffMinutes, 30);
+
+  assert.equal(conflicts[1].kind, 'followup');
+  assert.equal(conflicts[1].quoteIdA, 'q1');
+  assert.equal(conflicts[1].quoteIdB, 'q2');
+  assert.equal(conflicts[1].diffMinutes, 15);
+
+  const todayVisits = getDailyVisits(quotes, new Date(2026, 11, 8, 9, 0));
+  assert.deepEqual(
+    todayVisits.map((v) => v.id),
+    ['q1', 'q2', 'q3']
+  );
+});
+
+test('calculateDashboardFinancialMetrics separates negotiating, contracted, received, and pending values accurately', () => {
+  const basePricing = (cash: number, profit: number, depositPaid?: number) => ({
+    cashPricePix: cash,
+    netProfitAtCashPrice: profit,
+    debitPrice: cash,
+    installments: [],
+    ...(depositPaid !== undefined
+      ? {
+          paymentSummary: {
+            depositEnabled: true,
+            depositPercent: 50,
+            depositAmount: depositPaid,
+            depositStatus: 'pago' as const,
+            remainingAmount: cash - depositPaid,
+            remainingDebitPrice: cash - depositPaid,
+            allowRemainingAfterInstallation: true,
+            allowRemainingInstallments: true,
+            remainingInstallments: [],
+          },
+        }
+      : {}),
+  });
+
+  const sampleQuotes = [
+    // Open negotiating quotes
+    { status: 'Orçamento Enviado' as const, pricing: basePricing(3000, 900) },
+    { status: 'Aguardando Confirmação' as const, pricing: basePricing(2000, 600) },
+    // Contracted quote with auto paid deposit of 1500 out of 4000
+    { status: 'Obra Fechada' as const, pricing: basePricing(4000, 1200, 1500) },
+    // Contracted quote with explicit amountReceived overriding deposit
+    {
+      status: 'Obra Fechada' as const,
+      amountReceived: 5200,
+      pricing: basePricing(6000, 1800, 2000),
+    },
+    // Lost quote should be excluded from negotiating and contracted buckets
+    { status: 'Perdido' as const, pricing: basePricing(9999, 4000) },
+  ];
+
+  assert.equal(resolveQuoteReceivedAmount(sampleQuotes[2]), 1500);
+  assert.equal(resolveQuoteReceivedAmount(sampleQuotes[3]), 5200);
+
+  const metrics = calculateDashboardFinancialMetrics(sampleQuotes);
+  assert.equal(metrics.negotiatingValue, 5000);
+  assert.equal(metrics.negotiatingProfit, 1500);
+  assert.equal(metrics.negotiatingCount, 2);
+  assert.equal(metrics.awaitingConfirmationCount, 1);
+
+  assert.equal(metrics.contractedValue, 10000);
+  assert.equal(metrics.contractedProfit, 3000);
+  assert.equal(metrics.contractedCount, 2);
+  assert.equal(metrics.receivedValue, 6700);
+  assert.equal(metrics.pendingValue, 3300);
+  assert.equal(metrics.pendingCount, 2);
+  assert.equal(metrics.receivedValue + metrics.pendingValue, metrics.contractedValue);
+});
+
 
 
 

@@ -2448,35 +2448,6 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 </div>
               </div>
             </div>
-            {/* Valor Já Recebido (Controle Financeiro) */}
-            <div className="pt-3 border-t border-slate-100 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="quote-amount-received"
-                  className="text-xs font-semibold text-slate-700"
-                >
-                  Valor Já Recebido (R$) — Controle Financeiro
-                </label>
-                {pricing.paymentSummary?.depositEnabled &&
-                  pricing.paymentSummary.depositStatus === 'pago' &&
-                  amountReceivedInput.trim() === '' && (
-                    <span className="text-[11px] font-mono text-emerald-700 tabular-nums">
-                      Auto (sinal): {formatCurrencyBRL(pricing.paymentSummary.depositAmount)}
-                    </span>
-                  )}
-              </div>
-              <input
-                id="quote-amount-received"
-                type="text"
-                inputMode="decimal"
-                value={amountReceivedInput}
-                onChange={(e) =>
-                  setAmountReceivedInput(e.target.value.replace(/[^0-9.,]/g, ''))
-                }
-                placeholder="Deixe vazio para usar sinal pago ou informe o total já recebido"
-                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
-              />
-            </div>
           </section>
 
           {/* 2. Adicionar / Editar Item (Catálogo ou Personalizado) */}
@@ -6077,6 +6048,42 @@ export const QuoteBuilder: React.FC<QuoteBuilderProps> = ({
                 )}
               </div>
             )}
+
+            {/* Valor Já Recebido (Controle Financeiro) */}
+            <div
+              data-payment-received-box="true"
+              className="pt-3 border-t border-slate-100 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="quote-amount-received"
+                  className="text-xs font-semibold text-slate-700"
+                >
+                  Valor Já Recebido (R$)
+                </label>
+                {pricing.paymentSummary?.depositEnabled &&
+                  pricing.paymentSummary.depositStatus === 'pago' &&
+                  amountReceivedInput.trim() === '' && (
+                    <span className="text-[11px] font-mono text-emerald-700 tabular-nums">
+                      Auto (sinal): {formatCurrencyBRL(pricing.paymentSummary.depositAmount)}
+                    </span>
+                  )}
+              </div>
+              <input
+                id="quote-amount-received"
+                type="text"
+                inputMode="decimal"
+                value={amountReceivedInput}
+                onChange={(e) =>
+                  setAmountReceivedInput(e.target.value.replace(/[^0-9.,]/g, ''))
+                }
+                placeholder="Opcional — vazio usa o sinal pago"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]"
+              />
+              <p className="text-[11px] text-slate-500">
+                Alimenta os indicadores de Valores Recebidos e Valores Pendentes no painel financeiro.
+              </p>
+            </div>
           </section>
 
           {/* Calculadora Reversa de Desconto */}
